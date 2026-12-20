@@ -1,7 +1,7 @@
 // Service worker: приложение работает офлайн.
 // Стратегия: отдаём из кэша сразу и тихо обновляем кэш из сети.
 // При изменении файлов достаточно поднять VERSION.
-const VERSION = 'v0.1.0';
+const VERSION = 'v0.1.1';
 const CACHE = 'mam-french-' + VERSION;
 const SHELL = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',
@@ -10,7 +10,8 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
+  // Не активируемся сами: ждём, пока пользователь нажмёт «Обновить».
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
@@ -28,4 +29,8 @@ self.addEventListener('fetch', (e) => {
     }).catch(() => cached);
     return cached || net;
   }));
+});
+
+self.addEventListener('message', (e) => {
+  if (e.data === 'skipWaiting') self.skipWaiting();
 });

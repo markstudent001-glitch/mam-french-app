@@ -6,7 +6,7 @@ import { check, gradeFor, ERROR_LABELS } from './check.js';
 import { humanInterval } from './srs.js';
 import { parseImport } from './importer.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 const main = document.getElementById('main');
 
 // ---------------- роутер ----------------
@@ -505,6 +505,36 @@ function viewSoon(sec) {
 
 // ---------------- запуск ----------------
 render();
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  registerSW();
+}
+
+// Плашка «Доступна новая версия»: новая версия скачивается в фоне
+// и включается по нажатию, без переоткрытия приложения.
+async function registerSW() {
+  let reg;
+  try { reg = await navigator.serviceWorker.register('sw.js'); } catch { return; }
+  const hadController = !!navigator.serviceWorker.controller;
+  const offer = (worker) => {
+    if (!worker || !hadController || document.querySelector('.update-bar')) return;
+    const bar = h('div', { class: 'update-bar card' },
+      h('span', {}, 'Доступна новая версия'),
+      h('button', { class: 'btn primary', onclick: () => { bar.querySelector('button').disabled = true; worker.postMessage('skipWaiting'); } }, 'Обновить'),
+      h('button', { class: 'btn ghost icon-btn', title: 'Позже', onclick: () => bar.remove() }, icon(ICONS.close)));
+    document.body.append(bar);
+  };
+  if (reg.waiting) offer(reg.waiting);
+  reg.addEventListener('updatefound', () => {
+    const w = reg.installing;
+    w?.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); });
+  });
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading || !hadController) return;
+    reloading = true;
+    location.reload();
+  });
+  // Проверять обновления при возврате в приложение и раз в час.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  setInterval(() => reg.update().catch(() => {}), 3600000);
 }
