@@ -194,10 +194,10 @@ label.field > span { display: block; font-size: 13px; color: var(--muted); margi
 .prompt { font-family: var(--serif); font-size: clamp(28px, 6vw, 38px); line-height: 1.2; margin: 18px 0 6px; word-break: break-word; }
 .prompt-notes { color: var(--muted); font-size: 14px; margin-bottom: 4px; white-space: pre-line; }
 .answer-row { margin-top: 22px; }
-.answer-row input { font-size: 21px; padding: 14px 16px; }
-.answer-row input.ok { border-color: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
-.answer-row input.warn { border-color: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
-.answer-row input.bad { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
+.answer-row .answer { display: block; width: 100%; resize: none; overflow: hidden; white-space: nowrap; min-height: 0; height: auto; line-height: 1.35; font-size: 21px; padding: 14px 16px; }
+.answer-row .answer.ok { border-color: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.answer-row .answer.warn { border-color: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.answer-row .answer.bad { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
 .accents { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .accents button {
   min-width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--line);
@@ -450,3 +450,32 @@ a.bar-row:hover { background: var(--surface-2); }
 .btn.danger.icon-btn { color: var(--bad); }
 .restore-btn { padding: 8px 12px; }
 @media (max-width: 560px) { .restore-btn .lbl { display: none; } }
+
+/* ---------- тренировка на телефоне: компактно, кнопки над клавиатурой ---------- */
+@media (max-width: 760px) {
+  body.studying main { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+  .study { height: calc(100dvh - 16px); min-height: 0; }
+  .study-top { margin-bottom: 8px; }
+  .study-top .icon-btn { padding: 6px; }
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .stage > .card.q { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; padding: 14px 16px 0; border-radius: 20px; }
+  .q .dir { font-size: 11px; }
+  .q .dir .tag { padding: 3px 8px; }
+  .prompt { font-size: clamp(22px, 6.5vw, 28px); margin: 10px 0 4px; }
+  .prompt.cloze { font-size: 19px; line-height: 1.4; }
+  .prompt-notes { font-size: 13px; }
+  .answer-row { margin-top: 12px; }
+  .answer-row .answer { font-size: 18px; padding: 11px 13px; }
+  .accents { flex-wrap: nowrap; overflow-x: auto; gap: 5px; margin: 8px -16px 0; padding: 0 16px 2px; scrollbar-width: none; }
+  .accents::-webkit-scrollbar { display: none; }
+  .accents button { flex: none; min-width: 34px; height: 34px; font-size: 15px; }
+  .result { margin-top: 10px; padding: 10px 12px; }
+  .diff { font-size: 16px; margin-top: 6px; line-height: 1.7; }
+  .diff .lab { width: 80px; }
+  .full { margin-top: 6px; font-size: 14px; }
+  .q .actions {
+    position: sticky; bottom: 0; margin: auto -16px 0; padding: 10px 16px 14px; gap: 8px;
+    background: var(--surface); border-top: 1px solid var(--line);
+  }
+  .q .actions .btn.big { padding: 11px 16px; font-size: 16px; }
+}

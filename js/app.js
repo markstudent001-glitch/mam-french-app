@@ -1,5 +1,5 @@
 // Точка входа: роутер по hash (#/...) и экраны приложения.
-import { h, icon, ICONS, toast, modal, confirmDialog, promptDialog, accentBar, download, pickFile } from './ui.js';
+import { h, icon, ICONS, toast, modal, confirmDialog, promptDialog, accentBar, download, pickFile, answerInput } from './ui.js';
 import * as store from './store.js';
 import * as db from './db.js';
 import { check, gradeFor, ERROR_LABELS } from './check.js';
@@ -9,7 +9,7 @@ import * as sync from './sync.js';
 import * as exam from './exam.js';
 import { t, count, getLang, setLang, LANGS } from './i18n.js';
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.6.1';
 const main = document.getElementById('main');
 const WORDS = [['слово', 'слова', 'слов'], ['mot', 'mots']];
 const CARDS = [['карточка', 'карточки', 'карточек'], ['carte', 'cartes']];
@@ -397,7 +397,7 @@ async function viewStudy(deckId, mode = null, extraNew = 0) {
 
   const bar = h('i', { style: { width: '0%' } });
   const counter = h('span', { class: 'count' });
-  const stage = h('div');
+  const stage = h('div', { class: 'stage' });
   const root = h('div', { class: 'study' },
     h('div', { class: 'study-top' },
       h('a', { class: 'btn ghost icon-btn', href: backHref, title: t('Выйти'), 'aria-label': t('Выйти') }, icon(ICONS.close)),
@@ -453,10 +453,8 @@ async function viewStudy(deckId, mode = null, extraNew = 0) {
     }
     const isFr = ansLang === 'fr';
 
-    const input = h('input', {
-      type: 'text', lang: ansLang, autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off',
-      spellcheck: 'false', enterkeyhint: 'done', placeholder: isFr ? t('Écris en français…') : t('Напиши по-русски…'),
-    });
+    let checked = false;
+    const input = answerInput({ lang: ansLang, placeholder: isFr ? t('Écris en français…') : t('Напиши по-русски…'), onEnter: () => (checked ? next() : doCheck()) });
     const result = h('div');
     const btnCheck = h('button', { class: 'btn primary big', onclick: () => doCheck() }, t('Проверить'), h('span', { class: 'kbd' }, 'Enter'));
     const btnSkip = h('button', { class: 'btn ghost', onclick: () => doCheck(true) }, t('Не знаю'));
@@ -474,10 +472,6 @@ async function viewStudy(deckId, mode = null, extraNew = 0) {
     stage.replaceChildren(q);
     setTimeout(() => input.focus(), 40);
 
-    let checked = false;
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); if (!checked) doCheck(); else next(); }
-    });
 
     let grade = 1, res = null;
     function doCheck(giveUp = false) {
@@ -649,7 +643,7 @@ async function viewExamRun() {
   const total = ex.questions.length;
   const bar = h('i', { style: { width: '0%' } });
   const counter = h('span', { class: 'count' });
-  const stage = h('div');
+  const stage = h('div', { class: 'stage' });
   const root = h('div', { class: 'study' },
     h('div', { class: 'study-top' },
       h('button', { class: 'btn ghost icon-btn', title: t('Выйти'), 'aria-label': t('Выйти'), onclick: async () => {
@@ -670,7 +664,8 @@ async function viewExamRun() {
     const d = store.DIRECTIONS[qd.dir];
     const expected = word[d.answer];
     const isFr = d.answer === 'fr';
-    const input = h('input', { type: 'text', lang: d.answer, autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', placeholder: isFr ? t('Écris en français…') : t('Напиши по-русски…') });
+    let res = null, done = false, ok = false;
+    const input = answerInput({ lang: d.answer, placeholder: isFr ? t('Écris en français…') : t('Напиши по-русски…'), onEnter: () => (done ? next() : doCheck()) });
     const result = h('div');
     const actions = h('div', { class: 'actions' },
       h('button', { class: 'btn ghost', onclick: () => doCheck(true) }, t('Не знаю')),
@@ -681,8 +676,6 @@ async function viewExamRun() {
       h('div', { class: 'answer-row' }, input, isFr ? accentBar(input) : null),
       result, actions));
     setTimeout(() => input.focus(), 40);
-    let res = null, done = false, ok = false;
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); done ? next() : doCheck(); } });
     function doCheck(giveUp = false) {
       if (done) return;
       if (!giveUp && !input.value.trim()) return;

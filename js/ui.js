@@ -143,3 +143,27 @@ export function pickFile(accept) {
     inp.click();
   });
 }
+
+/**
+ * Поле ответа для тренировки. Это textarea в одну строку, а не input:
+ * так Chrome на Android не показывает над клавиатурой полосу автозаполнения
+ * (пароли, карты, адреса). Enter (и галочка на клавиатуре телефона) вызывает onEnter.
+ */
+export function answerInput({ lang, placeholder, onEnter }) {
+  const el = h('textarea', {
+    class: 'answer', rows: 1, lang, placeholder, wrap: 'off',
+    autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false',
+    enterkeyhint: 'done', 'data-form-type': 'other', 'data-lpignore': 'true', 'aria-label': placeholder,
+  });
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); onEnter(); }
+  });
+  // Некоторые клавиатуры Android шлют перевод строки только через beforeinput.
+  el.addEventListener('beforeinput', (e) => {
+    if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') { e.preventDefault(); onEnter(); }
+  });
+  el.addEventListener('input', () => { if (/[\r\n]/.test(el.value)) el.value = el.value.replace(/[\r\n]+/g, ' ').trim(); });
+  // Поле не должно уезжать под клавиатуру.
+  el.addEventListener('focus', () => setTimeout(() => el.scrollIntoView({ block: 'nearest' }), 250));
+  return el;
+}
