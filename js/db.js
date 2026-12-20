@@ -3,8 +3,10 @@
 // синхронизации: слияние идёт по записям, а не целым файлом.
 
 const DB_NAME = 'mam-french';
-const DB_VERSION = 1;
-export const STORES = ['decks', 'words', 'cards', 'reviews', 'meta'];
+const DB_VERSION = 2;
+export const STORES = ['decks', 'words', 'cards', 'reviews', 'groups', 'exams', 'meta'];
+/** Хранилища, которые попадают в бэкап и синхронизацию. */
+export const DATA_STORES = ['groups', 'decks', 'words', 'cards', 'reviews', 'exams'];
 
 let dbPromise = null;
 let changeHook = null;
@@ -32,6 +34,9 @@ function open() {
         s.createIndex('cardId', 'cardId');
       }
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'id' });
+      // v2: группы колод и история экзаменов
+      if (!db.objectStoreNames.contains('groups')) db.createObjectStore('groups', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('exams')) db.createObjectStore('exams', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -129,7 +134,7 @@ export async function setMeta(key, value) {
 /** Полный дамп для экспорта/бэкапа. */
 export async function dump() {
   const out = { app: 'mam-french-app', schema: 1, exportedAt: new Date().toISOString() };
-  for (const s of ['decks', 'words', 'cards', 'reviews']) out[s] = await all(s, true);
+  for (const s of DATA_STORES) out[s] = await all(s, true);
   out.settings = await getMeta('settings', {});
   return out;
 }
@@ -142,7 +147,7 @@ export async function dump() {
 export async function merge(data) {
   const stats = {};
   const db = await open();
-  for (const s of ['decks', 'words', 'cards', 'reviews']) {
+  for (const s of DATA_STORES) {
     const incoming = data[s] || [];
     const local = new Map((await all(s, true)).map((r) => [r.id, r]));
     const tx = db.transaction(s, 'readwrite');

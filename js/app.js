@@ -6,9 +6,10 @@ import { check, gradeFor, ERROR_LABELS } from './check.js';
 import { makeCloze } from './context.js';
 import { parseImport } from './importer.js';
 import * as sync from './sync.js';
+import * as exam from './exam.js';
 import { t, count, getLang, setLang, LANGS } from './i18n.js';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 const main = document.getElementById('main');
 const WORDS = [['слово', 'слова', 'слов'], ['mot', 'mots']];
 const CARDS = [['карточка', 'карточки', 'карточек'], ['carte', 'cartes']];
@@ -19,6 +20,10 @@ const routes = [
   [/^#\/deck\/([^/]+)$/, (m) => viewDeck(m[1])],
   [/^#\/deck\/([^/]+)\/words$/, (m) => viewWords(m[1])],
   [/^#\/study\/([^/]+)(?:\/(translate|context))?$/, (m) => viewStudy(m[1] === 'all' ? null : m[1], m[2] || null)],
+  [/^#\/exam$/, () => viewExamSetup()],
+  [/^#\/exam\/run$/, () => viewExamRun()],
+  [/^#\/history$/, () => viewHistory()],
+  [/^#\/history\/([^/]+)$/, (m) => viewExamDetail(m[1])],
   [/^#\/settings$/, () => viewSettings()],
   [/^#\/(expressions|verbs|tenses)$/, (m) => viewSoon(m[1])],
 ];
@@ -38,7 +43,7 @@ function translateNav() {
 
 async function render() {
   const hash = location.hash || '#/';
-  document.body.classList.toggle('studying', hash.startsWith('#/study'));
+  document.body.classList.toggle('studying', hash.startsWith('#/study') || hash.startsWith('#/exam/run'));
   translateNav();
   const sec = section(hash);
   document.querySelectorAll('.nav a[data-sec]').forEach((a) => a.classList.toggle('active', a.dataset.sec === sec));
@@ -105,13 +110,19 @@ function syncBadge() {
 }
 
 // ---------------- Слова: плитки колод ----------------
+const ALL = '__all', NONE = '__none';
+function currentGroup() { try { return localStorage.getItem('group') || ALL; } catch { return ALL; } }
+function setCurrentGroup(g) { try { localStorage.setItem('group', g); } catch { /* ignore */ } }
+
 async function viewHome() {
   const s = await store.settings();
   const decks = await store.decks();
+  const groups = await store.groups();
   await store.ensureContextCards(null);
   const total = await store.deckStats(null, s);
   const newLeft = Math.max(0, s.newPerDay - (await store.newIntroducedToday()));
   const todo = total.due + Math.min(total.fresh, newLeft);
+  const exams = await exam.history();
 
   const page = h('div', { class: 'page' },
     h('div', { class: 'head' },
@@ -128,19 +139,50 @@ async function viewHome() {
       h('div', { class: 'big' }, 'Bonjour !'),
       h('p', {}, t('Создай первую колоду или импортируй слова из Anki / Quizlet.')),
       h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '14px' } },
-        h('button', { class: 'btn primary', onclick: newDeck }, icon(ICONS.plus), t('Новая колода')),
+        h('button', { class: 'btn primary', onclick: () => newDeck() }, icon(ICONS.plus), t('Новая колода')),
         h('button', { class: 'btn', onclick: () => importFlow() }, icon(ICONS.upload), t('Импорт')))));
     return page;
   }
 
-  page.append(h('button', { class: 'today', disabled: !todo, onclick: () => go('#/study/all') },
-    h('span', { class: 'today-text' },
-      h('span', { class: 'today-lbl' }, todo ? t('Сегодня') : t('На сегодня всё')),
-      h('span', { class: 'today-num' }, todo ? cards(todo) : 'Bravo !')),
-    h('span', { class: 'today-play' }, icon(todo ? ICONS.play : ICONS.check))));
+  // Три главные кнопки: Сегодня / Экзамен / История.
+  const last = exams[0];
+  page.append(h('div', { class: 'actions-top' },
+    h('button', { class: 'today', disabled: !todo, onclick: () => go('#/study/all') },
+      h('span', { class: 'today-text' },
+        h('span', { class: 'today-lbl' }, todo ? t('Сегодня') : t('На сегодня всё')),
+        h('span', { class: 'today-num' }, todo ? cards(todo) : 'Bravo !')),
+      h('span', { class: 'today-play' }, icon(todo ? ICONS.play : ICONS.check))),
+    h('button', { class: 'today alt', onclick: () => go('#/exam') },
+      h('span', { class: 'today-text' },
+        h('span', { class: 'today-lbl' }, t('проверка')),
+        h('span', { class: 'today-num' }, t('Экзамен'))),
+      h('span', { class: 'today-play' }, icon(ICONS.exam))),
+    h('button', { class: 'today alt', onclick: () => go('#/history') },
+      h('span', { class: 'today-text' },
+        h('span', { class: 'today-lbl' }, last ? t('последний: {p}%', { p: last.score }) : t('пока пусто')),
+        h('span', { class: 'today-num' }, t('История'))),
+      h('span', { class: 'today-play' }, icon(ICONS.chart)))));
 
+  // Полоса групп (агрегатор колод).
+  let cur = currentGroup();
+  if (cur !== ALL && cur !== NONE && !groups.some((g) => g.id === cur)) cur = ALL;
+  const ungrouped = decks.filter((d) => !d.groupId || !groups.some((g) => g.id === d.groupId));
+  const chip = (id, label, n) => h('button', {
+    class: 'gchip' + (cur === id ? ' on' : ''),
+    onclick: async () => {
+      if (cur === id && id !== ALL && id !== NONE) return manageGroup(groups.find((g) => g.id === id));
+      setCurrentGroup(id); render();
+    },
+  }, label, h('span', { class: 'gcount' }, n));
+  page.append(h('div', { class: 'gstrip', role: 'tablist', 'aria-label': t('Группы') },
+    chip(ALL, t('Все'), decks.length),
+    groups.map((g) => chip(g.id, g.name, decks.filter((d) => d.groupId === g.id).length)),
+    groups.length && ungrouped.length ? chip(NONE, t('Без группы'), ungrouped.length) : null,
+    h('button', { class: 'gchip add', 'aria-label': t('Новая группа'), title: t('Новая группа'), onclick: newGroup }, icon(ICONS.plus), groups.length ? null : t('Группа'))));
+
+  const shown = cur === ALL ? decks : cur === NONE ? ungrouped : decks.filter((d) => d.groupId === cur);
   const grid = h('div', { class: 'tiles' });
-  for (const d of decks) {
+  for (const d of shown) {
     const st = await store.deckStats(d.id, s);
     const learned = st.cards ? Math.round((100 * (st.cards - st.fresh)) / st.cards) : 0;
     const status = st.due ? [st.due, t('к повтору'), 'due'] : st.fresh ? [st.fresh, t('новых'), 'new'] : [st.words, words(st.words).replace(/^\d+ /, ''), ''];
@@ -149,15 +191,56 @@ async function viewHome() {
       h('span', { class: 'tile-bar' }, h('i', { style: { width: learned + '%' } })),
       h('span', { class: 'tile-meta ' + status[2] }, h('b', {}, status[0]), ' ', status[1])));
   }
-  grid.append(h('button', { class: 'tile tile-add', onclick: newDeck }, icon(ICONS.plus), t('Колода')));
+  grid.append(h('button', { class: 'tile tile-add', onclick: () => newDeck(cur !== ALL && cur !== NONE ? cur : null) }, icon(ICONS.plus), t('Колода')));
   page.append(grid);
   return page;
 }
 
-async function newDeck() {
+async function newGroup() {
+  const name = await promptDialog(t('Новая группа'), '', t('Например: A1, A2, Еда, Работа…'));
+  if (!name) return;
+  const g = await store.createGroup(name);
+  setCurrentGroup(g.id);
+  toast(t('Группа создана. Колоду в неё можно перенести через меню ⋯ колоды.'), 4000);
+  render();
+}
+
+async function manageGroup(g) {
+  const r = await modal(g.name, h('p', { class: 'muted small', style: { marginTop: 0 } }, t('Колоды при удалении группы не удаляются.')), [
+    { label: t('Удалить'), kind: 'ghost danger', value: 'delete' },
+    { label: t('Переименовать'), kind: 'primary', value: 'rename' },
+  ]);
+  if (r === 'rename') {
+    const n = await promptDialog(t('Переименовать'), g.name);
+    if (n) { await store.renameGroup(g.id, n); render(); }
+  } else if (r === 'delete') {
+    await store.deleteGroup(g.id);
+    setCurrentGroup(ALL);
+    render();
+  }
+}
+
+async function chooseGroup(deck) {
+  const groups = await store.groups();
+  const nameInp = h('input', { type: 'text', placeholder: t('или новая: A1, A2…') });
+  const opts = [{ id: '', name: t('Без группы') }, ...groups].map((g) => h('label', { class: 'row radio' },
+    h('input', { type: 'radio', name: 'grp', value: g.id, checked: (deck.groupId || '') === g.id }), g.name));
+  const r = await modal(t('Группа колоды'), h('div', {}, h('div', { class: 'radios' }, opts), h('label', { class: 'field', style: { marginTop: '12px' } }, nameInp)), [
+    { label: t('Отмена'), kind: 'ghost', value: null },
+    { label: t('Сохранить'), kind: 'primary', onClick: async () => {
+      if (nameInp.value.trim()) return (await store.createGroup(nameInp.value)).id;
+      return opts.map((l) => l.querySelector('input')).find((i) => i.checked)?.value ?? '';
+    } },
+  ]);
+  if (r === null || r === undefined) return;
+  await store.setDeckGroup(deck.id, r);
+  render();
+}
+
+async function newDeck(groupId = null) {
   const name = await promptDialog(t('Новая колода'), '', t('Например: Еда, Глаголы 1 группы…'));
   if (!name) return;
-  const d = await store.createDeck(name);
+  const d = await store.createDeck(name, groupId);
   go('#/deck/' + d.id);
 }
 
@@ -193,13 +276,15 @@ async function viewDeck(id) {
   const menu = async () => {
     const r = await modal(deck.name, h('div'), [
       { label: t('Переименовать'), value: 'rename' },
+      { label: t('Группа'), value: 'group' },
       { label: t('Импорт в колоду'), value: 'import' },
       { label: t('Удалить колоду'), kind: 'danger', value: 'delete' },
     ]);
     if (r === 'rename') {
       const n = await promptDialog(t('Переименовать'), deck.name);
       if (n) { await store.renameDeck(id, n); render(); }
-    } else if (r === 'import') importFlow(id);
+    } else if (r === 'group') chooseGroup(deck);
+    else if (r === 'import') importFlow(id);
     else if (r === 'delete') {
       if (await confirmDialog(t('Удалить колоду?'), t('«{name}» и {n} слов вместе с прогрессом.', { name: deck.name, n: all.words }), t('Удалить'), true)) {
         await store.deleteDeck(id);
@@ -480,6 +565,260 @@ function renderDiff(ops) {
     else if (o.t === 'miss') { mine.append(h('span', { class: 'm-gap' }, '·')); right.append(h('mark', { class: 'm-miss' }, o.b)); }
   }
   return h('div', { class: 'diff' }, mine, right);
+}
+
+// ---------------- Экзамен ----------------
+let currentExam = null;
+
+function seg(options, value, onChange) {
+  const el = h('div', { class: 'seg', role: 'radiogroup' });
+  const draw = () => el.replaceChildren(...options.map(([v, label]) => h('button', {
+    class: value === v ? 'on' : '', role: 'radio', 'aria-checked': String(value === v),
+    onclick: () => { value = v; draw(); onChange(v); },
+  }, label)));
+  draw();
+  return el;
+}
+
+async function viewExamSetup() {
+  const decks = await store.decks();
+  const groups = await store.groups();
+  const allWords = await db.all('words');
+  const wc = new Map();
+  for (const w of allWords) wc.set(w.deckId, (wc.get(w.deckId) || 0) + 1);
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('examSetup') || '{}'); } catch { /* ignore */ }
+  let perDeck = saved.perDeck ?? 5;
+  let dir = saved.dir ?? 'ru2fr';
+  const cur = currentGroup();
+  const preselect = (d) => (saved.decks ? saved.decks.includes(d.id) : cur === ALL || (cur === NONE ? !d.groupId : d.groupId === cur));
+
+  const boxes = new Map();
+  const summary = h('div', { class: 'muted small' });
+  const startBtn = h('button', { class: 'btn primary big', onclick: start }, icon(ICONS.play), t('Начать'));
+  const update = () => {
+    const ids = [...boxes].filter(([, cb]) => cb.checked).map(([id]) => id);
+    const n = ids.reduce((acc, id) => acc + (perDeck ? Math.min(perDeck, wc.get(id) || 0) : wc.get(id) || 0), 0);
+    summary.textContent = t('{q} из {d}', { q: count(n, ['вопрос', 'вопроса', 'вопросов'], ['question', 'questions']), d: count(ids.length, ['колоды', 'колод', 'колод'], ['paquet', 'paquets']) });
+    startBtn.disabled = !n;
+  };
+
+  const section = (title, list) => {
+    if (!list.length) return null;
+    const all = h('input', { type: 'checkbox' });
+    const items = list.map((d) => {
+      const cb = h('input', { type: 'checkbox', checked: preselect(d) && (wc.get(d.id) || 0) > 0, disabled: !(wc.get(d.id) || 0) });
+      boxes.set(d.id, cb);
+      cb.addEventListener('change', () => { syncAll(); update(); });
+      return h('label', { class: 'check-row' }, cb, h('span', { style: { flex: 1 } }, d.name), h('span', { class: 'muted small' }, wc.get(d.id) || 0));
+    });
+    const syncAll = () => { all.checked = items.every((l) => l.querySelector('input').checked || l.querySelector('input').disabled); };
+    all.addEventListener('change', () => { items.forEach((l) => { const c = l.querySelector('input'); if (!c.disabled) c.checked = all.checked; }); update(); });
+    syncAll();
+    return h('div', { class: 'card', style: { marginBottom: '12px' } },
+      h('label', { class: 'check-row head-row' }, all, h('b', {}, title)), items);
+  };
+  const grouped = groups.map((g) => section(g.name, decks.filter((d) => d.groupId === g.id)));
+  const rest = decks.filter((d) => !d.groupId || !groups.some((g) => g.id === d.groupId));
+
+  async function start() {
+    const ids = [...boxes].filter(([, cb]) => cb.checked).map(([id]) => id);
+    try { localStorage.setItem('examSetup', JSON.stringify({ perDeck, dir, decks: ids })); } catch { /* ignore */ }
+    const questions = await exam.buildExam(ids, perDeck, dir);
+    if (!questions.length) return;
+    currentExam = { id: db.uid(), ts: Date.now(), deckIds: ids, perDeck, dir, questions, items: [] };
+    go('#/exam/run');
+  }
+
+  const page = h('div', { class: 'page' },
+    h('div', { class: 'head' },
+      h('div', { style: { flex: 1 } },
+        h('a', { class: 'back', href: '#/' }, icon(ICONS.back), t('Слова')),
+        h('h1', {}, t('Экзамен')),
+        h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, t('Срез по выбранным колодам. Приложение берёт из каждой колоды несколько слов: сначала те, что давно не проверялись и где были ошибки, так что за несколько экзаменов пройдёшь всё. На интервальное повторение не влияет.')))),
+    h('div', { class: 'card', style: { padding: '14px 18px', marginBottom: '16px' } },
+      h('div', { class: 'row', style: { marginBottom: '12px' } }, h('span', { style: { flex: 1 } }, t('Слов из каждой колоды')),
+        seg([[5, '5'], [10, '10'], [20, '20'], [0, t('все')]], perDeck, (v) => { perDeck = v; update(); })),
+      h('div', { class: 'row' }, h('span', { style: { flex: 1 } }, t('Направление')),
+        seg([['ru2fr', 'RU→FR'], ['fr2ru', 'FR→RU'], ['mix', t('микс')]], dir, (v) => { dir = v; }))),
+    grouped,
+    section(groups.length ? t('Без группы') : t('Колоды'), rest),
+    h('div', { class: 'sticky-start' }, summary, startBtn));
+  update();
+  return page;
+}
+
+async function viewExamRun() {
+  const ex = currentExam;
+  if (!ex) { setTimeout(() => go('#/exam'), 0); return h('div'); }
+  const wordMap = new Map((await db.all('words')).map((w) => [w.id, w]));
+  const deckNames = new Map((await store.decks()).map((d) => [d.id, d.name]));
+  const total = ex.questions.length;
+  const bar = h('i', { style: { width: '0%' } });
+  const counter = h('span', { class: 'count' });
+  const stage = h('div');
+  const root = h('div', { class: 'study' },
+    h('div', { class: 'study-top' },
+      h('button', { class: 'btn ghost icon-btn', title: t('Выйти'), 'aria-label': t('Выйти'), onclick: async () => {
+        if (await confirmDialog(t('Прервать экзамен?'), t('Результат не сохранится.'), t('Прервать'))) { currentExam = null; go('#/'); }
+      } }, icon(ICONS.close)),
+      h('div', { class: 'progress' }, bar),
+      counter),
+    stage);
+
+  const show = () => {
+    const i = ex.items.length;
+    bar.style.width = (100 * i) / total + '%';
+    counter.textContent = `${i} / ${total}`;
+    if (i >= total) return finishExam();
+    const qd = ex.questions[i];
+    const word = wordMap.get(qd.wordId);
+    if (!word) { ex.questions.splice(i, 1); return show(); }
+    const d = store.DIRECTIONS[qd.dir];
+    const expected = word[d.answer];
+    const isFr = d.answer === 'fr';
+    const input = h('input', { type: 'text', lang: d.answer, autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', placeholder: isFr ? t('Écris en français…') : t('Напиши по-русски…') });
+    const result = h('div');
+    const actions = h('div', { class: 'actions' },
+      h('button', { class: 'btn ghost', onclick: () => doCheck(true) }, t('Не знаю')),
+      h('button', { class: 'btn primary big', onclick: () => doCheck() }, t('Проверить'), h('span', { class: 'kbd' }, 'Enter')));
+    stage.replaceChildren(h('div', { class: 'card q' },
+      h('div', { class: 'dir' }, h('span', { class: 'tag deck' }, deckNames.get(qd.deckId) || ''), h('span', { class: 'tag' }, d.label), h('span', { class: 'tag exam' }, t('Экзамен'))),
+      h('div', { class: 'prompt', lang: d.ask }, word[d.ask]),
+      h('div', { class: 'answer-row' }, input, isFr ? accentBar(input) : null),
+      result, actions));
+    setTimeout(() => input.focus(), 40);
+    let res = null, done = false, ok = false;
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); done ? next() : doCheck(); } });
+    function doCheck(giveUp = false) {
+      if (done) return;
+      if (!giveUp && !input.value.trim()) return;
+      done = true;
+      res = giveUp ? { verdict: 'wrong', ops: [], errors: ['wrong'] } : check(input.value, expected, d.answer);
+      ok = res.verdict === 'correct';
+      input.readOnly = true;
+      const cls = ok ? 'ok' : res.verdict === 'accent' ? 'warn' : 'bad';
+      input.classList.add(cls);
+      const label = ok ? t('Верно') : res.verdict === 'accent' ? t('Почти: ошибка в диакритике') : res.errors.includes('article') && res.verdict === 'typo' ? t('Не тот артикль') : giveUp ? t('Правильный ответ') : t('Неверно');
+      result.replaceChildren(h('div', { class: 'result ' + cls },
+        h('div', { class: 'verdict' }, icon(ok ? ICONS.check : ICONS.x), label),
+        !ok && !giveUp && res.ops.length ? renderDiff(res.ops) : null,
+        h('div', { class: 'full' }, h('div', { lang: d.answer }, h('b', {}, expected)))));
+      actions.replaceChildren(...[
+        ok ? null : h('button', { class: 'btn ghost', onclick: () => { ok = true; res.errors = []; next(); } }, t('Засчитать')),
+        h('button', { class: 'btn primary big', onclick: () => next() }, t('Дальше'), h('span', { class: 'kbd' }, 'Enter'))].filter(Boolean));
+      input.focus();
+    }
+    function next() {
+      ex.items.push({ wordId: qd.wordId, deckId: qd.deckId, dir: qd.dir, prompt: word[d.ask], expected, answer: input.value, ok, verdict: res.verdict, errors: res.errors || [] });
+      show();
+    }
+  };
+
+  async function finishExam() {
+    const okN = ex.items.filter((i) => i.ok).length;
+    ex.score = total ? Math.round((100 * okN) / total) : 0;
+    ex.total = total;
+    ex.correct = okN;
+    const toSave = { ...ex };
+    delete toSave.questions;
+    await exam.saveExam(toSave);
+    currentExam = null;
+    location.hash = '#/history/' + ex.id;
+  }
+
+  show();
+  return root;
+}
+
+function pctClass(p) { return p >= 85 ? 'good' : p >= 60 ? 'mid' : 'low'; }
+
+async function viewHistory() {
+  const list = await exam.history();
+  const decks = await store.decks();
+  const groups = await store.groups();
+  const deckName = new Map(decks.map((d) => [d.id, d.name]));
+  const deckGroup = new Map(decks.map((d) => [d.id, d.groupId]));
+  const page = h('div', { class: 'page' },
+    h('div', { class: 'head' }, h('div', { style: { flex: 1 } },
+      h('a', { class: 'back', href: '#/' }, icon(ICONS.back), t('Слова')),
+      h('h1', {}, t('История')))),
+  );
+  if (!list.length) {
+    page.append(h('div', { class: 'card empty' }, h('div', { class: 'big' }, t('Пока нет экзаменов')),
+      h('p', {}, t('Пройди первый срез — здесь появятся результаты и слабые темы.')),
+      h('a', { class: 'btn primary', href: '#/exam', style: { marginTop: '12px' } }, t('Экзамен'))));
+    return page;
+  }
+  const agg = exam.aggregate(list, { last: 10 });
+  // Динамика
+  const max = 100;
+  page.append(h('h2', {}, t('Динамика')),
+    h('div', { class: 'card spark' }, agg.trend.map((v) => h('div', { class: 'spark-col', title: v + '%' },
+      h('span', { class: 'spark-v' }, v), h('i', { class: pctClass(v), style: { height: Math.max(4, (v / max) * 100) + '%' } })))));
+  // Слабые колоды
+  page.append(h('h2', {}, t('Что повторять: колоды (последние 10 экзаменов)')),
+    h('div', { class: 'card bars' }, agg.decks.slice(0, 8).map((d) => h('a', { class: 'bar-row', href: '#/deck/' + d.deckId },
+      h('span', { class: 'bar-name' }, deckName.get(d.deckId) || '—'),
+      h('span', { class: 'bar-track' }, h('i', { class: pctClass(d.pct), style: { width: d.pct + '%' } })),
+      h('span', { class: 'bar-pct' }, d.pct + '%')))));
+  // Группы
+  if (groups.length) {
+    const byG = new Map();
+    for (const d of agg.decks) {
+      const g = deckGroup.get(d.deckId) || NONE;
+      const x = byG.get(g) || { asked: 0, ok: 0 };
+      x.asked += d.asked; x.ok += d.ok; byG.set(g, x);
+    }
+    const rows = [...byG].map(([g, x]) => ({ name: g === NONE ? t('Без группы') : groups.find((y) => y.id === g)?.name || '—', pct: Math.round((100 * x.ok) / x.asked) })).sort((a, b) => a.pct - b.pct);
+    page.append(h('h2', {}, t('По группам')), h('div', { class: 'card bars' }, rows.map((r) => h('div', { class: 'bar-row' },
+      h('span', { class: 'bar-name' }, r.name), h('span', { class: 'bar-track' }, h('i', { class: pctClass(r.pct), style: { width: r.pct + '%' } })), h('span', { class: 'bar-pct' }, r.pct + '%')))));
+  }
+  const errs = Object.entries(agg.errors).sort((a, b) => b[1] - a[1]);
+  if (errs.length) page.append(h('h2', {}, t('Типы ошибок')), h('div', { class: 'errs' }, errs.map(([k, n]) => h('span', { class: 'chip' }, t(ERROR_LABELS[k] || k), h('b', {}, n)))));
+  // Список экзаменов
+  page.append(h('h2', {}, t('Все экзамены')),
+    h('div', { class: 'card words' }, list.map((e) => h('a', { class: 'exam-row', href: '#/history/' + e.id },
+      h('span', { class: 'score ' + pctClass(e.score) }, e.score + '%'),
+      h('span', { style: { flex: 1, minWidth: 0 } },
+        h('div', {}, new Date(e.ts).toLocaleString(getLang(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })),
+        h('div', { class: 'muted small ellipsis' }, `${e.correct}/${e.total} · ` + (e.deckIds || []).map((id) => deckName.get(id) || '—').join(', '))),
+      icon(ICONS.chev)))));
+  return page;
+}
+
+async function viewExamDetail(id) {
+  const e = (await exam.history()).find((x) => x.id === id);
+  if (!e) { setTimeout(() => go('#/history'), 0); return h('div'); }
+  const deckName = new Map((await store.decks()).map((d) => [d.id, d.name]));
+  const per = exam.aggregate([e]).decks;
+  const wrong = e.items.filter((i) => !i.ok);
+  return h('div', { class: 'page' },
+    h('div', { class: 'head' }, h('div', { style: { flex: 1 } },
+      h('a', { class: 'back', href: '#/history' }, icon(ICONS.back), t('История')),
+      h('h1', {}, t('Экзамен')),
+      h('div', { class: 'muted small', style: { marginTop: '6px' } }, new Date(e.ts).toLocaleString(getLang())))),
+    h('div', { class: 'card exam-score' },
+      h('div', { class: 'big-score ' + pctClass(e.score) }, e.score + '%'),
+      h('div', { class: 'muted' }, t('{c} из {n} верно', { c: e.correct, n: e.total }))),
+    h('h2', {}, t('По колодам')),
+    h('div', { class: 'card bars' }, per.map((d) => h('a', { class: 'bar-row', href: '#/deck/' + d.deckId },
+      h('span', { class: 'bar-name' }, deckName.get(d.deckId) || '—'),
+      h('span', { class: 'bar-track' }, h('i', { class: pctClass(d.pct), style: { width: d.pct + '%' } })),
+      h('span', { class: 'bar-pct' }, `${d.ok}/${d.asked}`)))),
+    wrong.length ? h('div', {},
+      h('div', { class: 'row', style: { margin: '28px 0 10px' } },
+        h('h2', { style: { margin: 0, flex: 1 } }, t('Ошибки')),
+        h('button', { class: 'btn', onclick: async () => {
+          const n = await exam.sendToReview(wrong.map((i) => i.wordId));
+          toast(n ? t('Отправлено на повторение: {n}', { n }) : t('Эти слова ещё не начаты — они и так в новых'));
+        } }, t('На повторение'))),
+      h('div', { class: 'card words' }, wrong.map((i) => h('div', { class: 'word static' },
+        h('div', {}, h('div', { class: 'muted small' }, i.prompt), h('div', { class: 'fr' }, i.expected)),
+        h('div', { class: 'wrong-ans' }, i.answer || '—'))))) : h('p', { class: 'muted', style: { textAlign: 'center', marginTop: '24px' } }, t('Без ошибок. Bravo !')),
+    h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '24px' } },
+      h('a', { class: 'btn', href: '#/' }, t('Готово')),
+      h('a', { class: 'btn primary', href: '#/exam' }, t('Ещё экзамен'))));
 }
 
 // ---------------- Импорт / экспорт ----------------

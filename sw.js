@@ -1,11 +1,11 @@
 // Service worker: приложение работает офлайн.
 // Стратегия: отдаём из кэша сразу и тихо обновляем кэш из сети.
 // При изменении файлов достаточно поднять VERSION.
-const VERSION = 'v0.4.0';
+const VERSION = 'v0.5.0';
 const CACHE = 'mam-french-' + VERSION;
 const SHELL = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',
-  'js/app.js', 'js/ui.js', 'js/store.js', 'js/db.js', 'js/check.js', 'js/srs.js', 'js/importer.js', 'js/sync.js', 'js/context.js', 'js/i18n.js',
+  'js/app.js', 'js/ui.js', 'js/store.js', 'js/db.js', 'js/check.js', 'js/srs.js', 'js/importer.js', 'js/sync.js', 'js/context.js', 'js/i18n.js', 'js/exam.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 

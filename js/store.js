@@ -25,8 +25,8 @@ export async function decks() {
   const list = await db.all('decks');
   return list.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
 }
-export async function createDeck(name) {
-  const d = { id: db.uid(), name: name.trim(), createdAt: Date.now() };
+export async function createDeck(name, groupId = null) {
+  const d = { id: db.uid(), name: name.trim(), createdAt: Date.now(), groupId };
   await db.put('decks', d);
   return d;
 }
@@ -214,4 +214,31 @@ export async function errorStats(days = 30) {
   const by = {};
   for (const r of rs) for (const e of r.errors || []) by[e] = (by[e] || 0) + 1;
   return { total: rs.length, correct: rs.filter((r) => r.grade >= 3).length, by };
+}
+
+// ---------- группы колод (агрегатор: уровни A1/A2 или свои темы) ----------
+export async function groups() {
+  return (await db.all('groups')).sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
+}
+export async function createGroup(name) {
+  const g = { id: db.uid(), name: name.trim(), createdAt: Date.now() };
+  await db.put('groups', g);
+  return g;
+}
+export async function renameGroup(id, name) {
+  const g = await db.get('groups', id);
+  g.name = name.trim();
+  await db.put('groups', g);
+}
+/** Удалить группу: колоды остаются, просто становятся «без группы». */
+export async function deleteGroup(id) {
+  const ds = (await decks()).filter((d) => d.groupId === id);
+  for (const d of ds) d.groupId = null;
+  if (ds.length) await db.put('decks', ds);
+  await db.remove('groups', id);
+}
+export async function setDeckGroup(deckId, groupId) {
+  const d = await db.get('decks', deckId);
+  d.groupId = groupId || null;
+  await db.put('decks', d);
 }

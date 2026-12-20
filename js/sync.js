@@ -99,7 +99,7 @@ async function pull(cfg) {
 /** Есть ли у нас записи новее (или отсутствующие) по сравнению с удалённым дампом. */
 function localIsAhead(local, remote) {
   if (!remote) return true;
-  for (const s of ['decks', 'words', 'cards', 'reviews']) {
+  for (const s of db.DATA_STORES) {
     const r = new Map((remote[s] || []).map((x) => [x.id, x.updatedAt || 0]));
     for (const x of local[s] || []) {
       const ru = r.get(x.id);
