@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 // Мини-помощники для DOM: без фреймворков.
 
 export function h(tag, attrs = {}, ...children) {
@@ -82,9 +83,9 @@ export function modal(title, body, buttons = []) {
   });
 }
 
-export async function confirmDialog(title, text, okLabel = 'Да', danger = false) {
+export async function confirmDialog(title, text, okLabel = 'OK', danger = false) {
   return modal(title, h('p', { class: 'muted' }, text), [
-    { label: 'Отмена', kind: 'ghost', value: false },
+    { label: t('Отмена'), kind: 'ghost', value: false },
     { label: okLabel, kind: danger ? 'primary danger-bg' : 'primary', value: true },
   ]);
 }
@@ -92,8 +93,8 @@ export async function confirmDialog(title, text, okLabel = 'Да', danger = fals
 export async function promptDialog(title, value = '', placeholder = '') {
   const inp = h('input', { type: 'text', value, placeholder });
   const res = modal(title, h('label', { class: 'field' }, inp), [
-    { label: 'Отмена', kind: 'ghost', value: null },
-    { label: 'Сохранить', kind: 'primary', onClick: () => inp.value.trim() || false },
+    { label: t('Отмена'), kind: 'ghost', value: null },
+    { label: t('Сохранить'), kind: 'primary', onClick: () => inp.value.trim() || false },
   ]);
   inp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') inp.closest('.modal').querySelector('.btn.primary').click();

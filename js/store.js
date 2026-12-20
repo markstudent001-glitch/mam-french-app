@@ -1,11 +1,15 @@
 // Предметная логика поверх хранилища: колоды, слова, карточки, ответы.
 import * as db from './db.js';
 import { newCardState, schedule, dayStart } from './srs.js';
+import { makeCloze } from './context.js';
 
 export const DIRECTIONS = {
   ru2fr: { label: 'RU → FR', ask: 'ru', answer: 'fr' },
   fr2ru: { label: 'FR → RU', ask: 'fr', answer: 'ru' },
 };
+
+/** Режимы СУ (системы упражнений). image — в разработке. */
+export const MODES = ['translate', 'context', 'image'];
 
 export const DEFAULT_SETTINGS = { newPerDay: 20, directions: ['ru2fr', 'fr2ru'], retention: 0.9 };
 
@@ -99,17 +103,44 @@ async function cardsFor(deckId) {
   return deckId ? db.byIndex('cards', 'deckId', deckId) : db.all('cards');
 }
 
+/** Какие карточки участвуют в учёбе: перевод — по выбранным направлениям, контекст — если есть пропуск. */
+function activeCards(cards, s, mode, wordsById) {
+  return cards.filter((c) => {
+    if (mode && c.mode !== mode) return false;
+    if (c.mode === 'translate') return s.directions.includes(c.dir);
+    if (c.mode === 'context') {
+      const w = wordsById.get(c.wordId);
+      return !!(w && makeCloze(w.fr, w.example));
+    }
+    return false;
+  });
+}
+
+async function wordsMap(deckId) {
+  return new Map((deckId ? await words(deckId) : await db.all('words')).map((w) => [w.id, w]));
+}
+
+/** Создать недостающие карточки режима «Контекст» для слов с подходящим примером. */
+export async function ensureContextCards(deckId) {
+  const ws = deckId ? await words(deckId) : await db.all('words');
+  const has = new Set((await cardsFor(deckId)).filter((c) => c.mode === 'context').map((c) => c.wordId));
+  const add = ws.filter((w) => !has.has(w.id) && makeCloze(w.fr, w.example))
+    .map((w) => ({ id: db.uid(), wordId: w.id, deckId: w.deckId, mode: 'context', dir: 'cloze', ...newCardState() }));
+  if (add.length) await db.put('cards', add);
+  return add.length;
+}
+
 export async function newIntroducedToday() {
   const since = dayStart();
   const reviews = await db.all('reviews');
   return reviews.filter((r) => r.ts >= since && r.wasNew).length;
 }
 
-export async function deckStats(deckId, s = null) {
+export async function deckStats(deckId, s = null, mode = null) {
   s = s || (await settings());
   const now = Date.now();
-  const cards = (await cardsFor(deckId)).filter((c) => s.directions.includes(c.dir));
-  const wordCount = new Set(cards.map((c) => c.wordId)).size;
+  const wm = await wordsMap(deckId);
+  const cards = activeCards(await cardsFor(deckId), s, mode, wm);
   let fresh = 0, due = 0, learning = 0, mature = 0;
   for (const c of cards) {
     if (c.state === 'new') fresh++;
@@ -117,7 +148,7 @@ export async function deckStats(deckId, s = null) {
     if (c.state === 'learning') learning++;
     if (c.state === 'review' && c.stability >= 21) mature++;
   }
-  return { words: wordCount, cards: cards.length, fresh, due, learning, mature };
+  return { words: wm.size, cards: cards.length, fresh, due, learning, mature };
 }
 
 function shuffle(a) {
@@ -132,16 +163,18 @@ function shuffle(a) {
  * Очередь сессии: сначала просроченные повторения, затем новые
  * (не больше дневного лимита). Две карточки одного слова не идут подряд.
  */
-export async function buildQueue(deckId, { extraNew = 0 } = {}) {
+export async function buildQueue(deckId, { extraNew = 0, mode = null } = {}) {
   const s = await settings();
   const now = Date.now();
-  const cards = (await cardsFor(deckId)).filter((c) => s.directions.includes(c.dir));
+  if (!mode || mode === 'context') await ensureContextCards(deckId);
+  const wordsById = await wordsMap(deckId);
+  const cards = activeCards(await cardsFor(deckId), s, mode, wordsById).filter((c) => wordsById.has(c.wordId));
   const due = cards.filter((c) => c.state !== 'new' && c.due <= now).sort((a, b) => a.due - b.due);
   const left = Math.max(0, s.newPerDay - (await newIntroducedToday())) + extraNew;
-  const wordsById = new Map((deckId ? await words(deckId) : await db.all('words')).map((w) => [w.id, w]));
-  // Новые: в порядке добавления слов, направления вперемешку.
-  const fresh = cards.filter((c) => c.state === 'new' && wordsById.has(c.wordId))
-    .sort((a, b) => wordsById.get(a.wordId).createdAt - wordsById.get(b.wordId).createdAt || (a.dir < b.dir ? -1 : 1))
+  // Новые: в порядке добавления слов; сначала перевод, потом контекст того же слова.
+  const order = { translate: 0, context: 1, image: 2 };
+  const fresh = cards.filter((c) => c.state === 'new')
+    .sort((a, b) => wordsById.get(a.wordId).createdAt - wordsById.get(b.wordId).createdAt || order[a.mode] - order[b.mode] || (a.dir < b.dir ? -1 : 1))
     .slice(0, left);
   const q = [...due, ...shuffle(fresh)];
   // Разнести соседние карточки одного слова.
