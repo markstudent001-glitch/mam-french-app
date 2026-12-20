@@ -9,7 +9,7 @@ import * as sync from './sync.js';
 import * as exam from './exam.js';
 import { t, count, getLang, setLang, LANGS } from './i18n.js';
 
-export const VERSION = '0.5.1';
+export const VERSION = '0.6.0';
 const main = document.getElementById('main');
 const WORDS = [['слово', 'слова', 'слов'], ['mot', 'mots']];
 const CARDS = [['карточка', 'карточки', 'карточек'], ['carte', 'cartes']];
@@ -25,11 +25,12 @@ const routes = [
   [/^#\/history$/, () => viewHistory()],
   [/^#\/history\/([^/]+)$/, (m) => viewExamDetail(m[1])],
   [/^#\/settings$/, () => viewSettings()],
+  [/^#\/trash$/, () => viewTrash()],
   [/^#\/(expressions|verbs|tenses)$/, (m) => viewSoon(m[1])],
 ];
 
 function section(hash) {
-  if (hash.startsWith('#/settings')) return 'settings';
+  if (hash.startsWith('#/settings') || hash.startsWith('#/trash')) return 'settings';
   const m = hash.match(/^#\/(expressions|verbs|tenses)/);
   return m ? m[1] : 'words';
 }
@@ -122,8 +123,6 @@ async function viewHome() {
   const total = await store.deckStats(null, s);
   const newLeft = Math.max(0, s.newPerDay - (await store.newIntroducedToday()));
   const todo = total.due + Math.min(total.fresh, newLeft);
-  const exams = await exam.history();
-
   const page = h('div', { class: 'page' },
     h('div', { class: 'head' },
       h('div', { style: { flex: 1, minWidth: 0 } },
@@ -145,22 +144,16 @@ async function viewHome() {
   }
 
   // Три главные кнопки: Сегодня / Экзамен / История.
-  const last = exams[0];
   page.append(h('div', { class: 'actions-top' },
     h('button', { class: 'today', disabled: !todo, onclick: () => go('#/study/all') },
-      h('span', { class: 'today-text' },
-        h('span', { class: 'today-lbl' }, todo ? t('Сегодня') : t('На сегодня всё')),
-        h('span', { class: 'today-num' }, todo ? cards(todo) : 'Bravo !')),
+      h('span', { class: 'today-title' }, t('Сегодня')),
+      todo ? h('span', { class: 'today-count' }, todo) : null,
       h('span', { class: 'today-play' }, icon(todo ? ICONS.play : ICONS.check))),
     h('button', { class: 'today alt', onclick: () => go('#/exam') },
-      h('span', { class: 'today-text' },
-        h('span', { class: 'today-lbl' }, t('проверка')),
-        h('span', { class: 'today-num' }, t('Экзамен'))),
+      h('span', { class: 'today-title' }, t('Экзамен')),
       h('span', { class: 'today-play' }, icon(ICONS.exam))),
     h('button', { class: 'today alt', onclick: () => go('#/history') },
-      h('span', { class: 'today-text' },
-        h('span', { class: 'today-lbl' }, last ? t('последний: {p}%', { p: last.score }) : t('пока пусто')),
-        h('span', { class: 'today-num' }, t('История'))),
+      h('span', { class: 'today-title' }, t('История')),
       h('span', { class: 'today-play' }, icon(ICONS.chart)))));
 
   // Полоса групп (агрегатор колод).
@@ -286,9 +279,9 @@ async function viewDeck(id) {
     } else if (r === 'group') chooseGroup(deck);
     else if (r === 'import') importFlow(id);
     else if (r === 'delete') {
-      if (await confirmDialog(t('Удалить колоду?'), t('«{name}» и {n} слов вместе с прогрессом.', { name: deck.name, n: all.words }), t('Удалить'), true)) {
-        await store.deleteDeck(id);
-        toast(t('Колода удалена'));
+      if (await confirmDialog(t('Удалить колоду?'), t('«{name}» ({n}) переместится в корзину. Восстановить можно в Настройки → Корзина.', { name: deck.name, n: words(all.words) }), t('В корзину'), true)) {
+        await store.trashDeck(id);
+        toast(t('Колода в корзине'));
         go('#/');
       }
     }
@@ -375,7 +368,7 @@ async function editWord(deckId, word = null) {
     } catch (e) { toast(e.message); return false; }
   };
   const buttons = [];
-  if (word) buttons.push({ label: t('Удалить'), kind: 'ghost danger', onClick: async () => { await store.deleteWord(word.id); toast(t('Удалено')); return 'deleted'; } });
+  if (word) buttons.push({ label: t('Удалить'), kind: 'ghost danger', onClick: async () => { await store.trashWord(word.id); toast(t('Слово в корзине')); return 'deleted'; } });
   buttons.push({ label: t('Отмена'), kind: 'ghost', value: null });
   if (!word) buttons.push({ label: t('Ещё одно'), onClick: async () => {
     if (!(await save())) return false;
@@ -583,7 +576,7 @@ function seg(options, value, onChange) {
 async function viewExamSetup() {
   const decks = await store.decks();
   const groups = await store.groups();
-  const allWords = await db.all('words');
+  const allWords = await store.liveWords();
   const wc = new Map();
   for (const w of allWords) wc.set(w.deckId, (wc.get(w.deckId) || 0) + 1);
   let saved = {};
@@ -651,7 +644,7 @@ async function viewExamSetup() {
 async function viewExamRun() {
   const ex = currentExam;
   if (!ex) { setTimeout(() => go('#/exam'), 0); return h('div'); }
-  const wordMap = new Map((await db.all('words')).map((w) => [w.id, w]));
+  const wordMap = new Map((await store.liveWords()).map((w) => [w.id, w]));
   const deckNames = new Map((await store.decks()).map((d) => [d.id, d.name]));
   const total = ex.questions.length;
   const bar = h('i', { style: { width: '0%' } });
@@ -906,6 +899,7 @@ async function viewSettings() {
   const s = await store.settings();
   const stats = await store.errorStats(30);
   const lastBackup = await db.getMeta('lastBackup', 0);
+  const trashCount = (await store.trash()).length;
   const newPerDay = h('input', { type: 'number', min: 0, max: 500, value: s.newPerDay, style: { width: '110px' } });
   const dirs = Object.entries(store.DIRECTIONS).map(([k, v]) => {
     const cb = h('input', { type: 'checkbox', checked: s.directions.includes(k) });
@@ -953,6 +947,9 @@ async function viewSettings() {
         h('button', { class: 'btn', onclick: () => importFlow() }, icon(ICONS.upload), t('Импорт'))),
       h('p', { class: 'muted small', style: { marginBottom: 0 } },
         t('Данные хранятся на этом устройстве. Последний бэкап: {t}.', { t: lastBackup ? new Date(lastBackup).toLocaleString(getLang()) : t('ещё не делался') }))),
+    h('a', { class: 'card link-row', href: '#/trash', style: { marginTop: '12px' } },
+      icon(ICONS.trash), h('span', { style: { flex: 1 } }, t('Корзина')),
+      trashCount ? h('span', { class: 'chip' }, trashCount) : null, icon(ICONS.chev)),
     h('h2', {}, t('Опасная зона')),
     h('div', { class: 'card', style: { padding: '18px' } },
       h('button', { class: 'btn danger', onclick: async () => {
@@ -1011,6 +1008,39 @@ async function syncSection() {
       } catch (err) { toast(err.message, 5000); } finally { e.target.disabled = false; }
     } }, t('Подключить')));
   return box;
+}
+
+// ---------------- Корзина ----------------
+async function viewTrash() {
+  const items = await store.trash();
+  const fmt = (ts) => new Date(ts).toLocaleString(getLang(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const page = h('div', { class: 'page' },
+    h('div', { class: 'head' }, h('div', { style: { flex: 1 } },
+      h('a', { class: 'back', href: '#/settings' }, icon(ICONS.back), t('Настройки')),
+      h('h1', {}, t('Корзина')),
+      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, t('Удалённые колоды и слова лежат здесь вместе с прогрессом. Восстановить можно в любой момент; удаление из корзины — окончательное.')))));
+  if (!items.length) {
+    page.append(h('div', { class: 'card empty' }, h('div', { class: 'big' }, t('Корзина пуста'))));
+    return page;
+  }
+  page.append(h('div', { class: 'card words' }, items.map((it) => h('div', { class: 'trash-row' },
+    h('span', { class: 'trash-kind' }, icon(it.kind === 'deck' ? ICONS.deck : ICONS.word)),
+    h('div', { style: { flex: 1, minWidth: 0 } },
+      h('div', { class: 'ellipsis' }, h('b', {}, it.name), it.sub ? h('span', { class: 'muted' }, ' — ' + it.sub) : null),
+      h('div', { class: 'muted small ellipsis' }, (it.kind === 'deck' ? words(it.count) : t('из «{d}»', { d: it.deck })) + ' · ' + fmt(it.at))),
+    h('button', { class: 'btn restore-btn', title: t('Восстановить'), 'aria-label': t('Восстановить'), onclick: async () => { await store.restore(it.kind, it.id); toast(t('Восстановлено')); render(); } }, icon(ICONS.restore), h('span', { class: 'lbl' }, t('Восстановить'))),
+    h('button', { class: 'btn ghost icon-btn danger', title: t('Удалить навсегда'), 'aria-label': t('Удалить навсегда'), onclick: async () => {
+      if (await confirmDialog(t('Удалить навсегда?'), t('«{n}» будет удалено без возможности восстановления.', { n: it.name }), t('Удалить'), true)) {
+        await store.purge(it.kind, it.id); render();
+      }
+    } }, icon(ICONS.x))))),
+  h('div', { class: 'row', style: { justifyContent: 'flex-end', marginTop: '16px' } },
+    h('button', { class: 'btn danger', onclick: async () => {
+      if (await confirmDialog(t('Очистить корзину?'), t('Всё содержимое корзины ({n}) будет удалено без возможности восстановления.', { n: items.length }), t('Очистить'), true)) {
+        await store.emptyTrash(); toast(t('Корзина очищена')); render();
+      }
+    } }, t('Очистить корзину'))));
+  return page;
 }
 
 // ---------------- Заглушки разделов ----------------

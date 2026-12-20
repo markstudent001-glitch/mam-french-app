@@ -22,7 +22,7 @@ export async function saveSettings(s) {
 
 // ---------- колоды ----------
 export async function decks() {
-  const list = await db.all('decks');
+  const list = (await db.all('decks')).filter((d) => !d.trashedAt);
   return list.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
 }
 export async function createDeck(name, groupId = null) {
@@ -35,7 +35,8 @@ export async function renameDeck(id, name) {
   d.name = name.trim();
   await db.put('decks', d);
 }
-export async function deleteDeck(id) {
+/** Удалить колоду навсегда (из корзины). */
+export async function purgeDeck(id) {
   const words = await db.byIndex('words', 'deckId', id);
   const cards = await db.byIndex('cards', 'deckId', id);
   await db.remove('cards', cards.map((c) => c.id));
@@ -45,7 +46,7 @@ export async function deleteDeck(id) {
 
 // ---------- слова ----------
 export async function words(deckId) {
-  const list = await db.byIndex('words', 'deckId', deckId);
+  const list = (await db.byIndex('words', 'deckId', deckId)).filter((w) => !w.trashedAt);
   return list.sort((a, b) => a.createdAt - b.createdAt);
 }
 
@@ -92,7 +93,8 @@ export async function addWords(deckId, list) {
   return ws.length;
 }
 
-export async function deleteWord(id) {
+/** Удалить слово навсегда (из корзины). */
+export async function purgeWord(id) {
   const cards = await db.byIndex('cards', 'wordId', id);
   await db.remove('cards', cards.map((c) => c.id));
   await db.remove('words', id);
@@ -107,6 +109,7 @@ async function cardsFor(deckId) {
 function activeCards(cards, s, mode, wordsById) {
   return cards.filter((c) => {
     if (mode && c.mode !== mode) return false;
+    if (!wordsById.has(c.wordId)) return false;
     if (c.mode === 'translate') return s.directions.includes(c.dir);
     if (c.mode === 'context') {
       const w = wordsById.get(c.wordId);
@@ -116,13 +119,19 @@ function activeCards(cards, s, mode, wordsById) {
   });
 }
 
+/** Все «живые» слова: не в корзине и не в колоде из корзины. */
+export async function liveWords() {
+  const ok = new Set((await decks()).map((d) => d.id));
+  return (await db.all('words')).filter((w) => !w.trashedAt && ok.has(w.deckId));
+}
+
 async function wordsMap(deckId) {
-  return new Map((deckId ? await words(deckId) : await db.all('words')).map((w) => [w.id, w]));
+  return new Map((deckId ? await words(deckId) : await liveWords()).map((w) => [w.id, w]));
 }
 
 /** Создать недостающие карточки режима «Контекст» для слов с подходящим примером. */
 export async function ensureContextCards(deckId) {
-  const ws = deckId ? await words(deckId) : await db.all('words');
+  const ws = deckId ? await words(deckId) : await liveWords();
   const has = new Set((await cardsFor(deckId)).filter((c) => c.mode === 'context').map((c) => c.wordId));
   const add = ws.filter((w) => !has.has(w.id) && makeCloze(w.fr, w.example))
     .map((w) => ({ id: db.uid(), wordId: w.id, deckId: w.deckId, mode: 'context', dir: 'cloze', ...newCardState() }));
@@ -241,4 +250,46 @@ export async function setDeckGroup(deckId, groupId) {
   const d = await db.get('decks', deckId);
   d.groupId = groupId || null;
   await db.put('decks', d);
+}
+
+// ---------- корзина ----------
+// Удаление в интерфейсе = перенос в корзину (trashedAt). Восстановить можно из Настроек → Корзина.
+// Только удаление из корзины необратимо (мягкое удаление deleted: true для синхронизации).
+export async function trashDeck(id) {
+  const d = await db.get('decks', id);
+  d.trashedAt = Date.now();
+  await db.put('decks', d);
+}
+export async function trashWord(id) {
+  const w = await db.get('words', id);
+  w.trashedAt = Date.now();
+  await db.put('words', w);
+}
+export async function restore(kind, id) {
+  const r = await db.get(kind === 'deck' ? 'decks' : 'words', id);
+  if (!r) return;
+  delete r.trashedAt;
+  await db.put(kind === 'deck' ? 'decks' : 'words', r);
+}
+export async function purge(kind, id) {
+  return kind === 'deck' ? purgeDeck(id) : purgeWord(id);
+}
+/** Содержимое корзины, свежее сверху. */
+export async function trash() {
+  const allDecks = await db.all('decks');
+  const deckById = new Map(allDecks.map((d) => [d.id, d]));
+  const allWords = await db.all('words');
+  const items = [];
+  for (const d of allDecks.filter((x) => x.trashedAt)) {
+    items.push({ kind: 'deck', id: d.id, name: d.name, at: d.trashedAt, count: allWords.filter((w) => w.deckId === d.id && !w.trashedAt).length });
+  }
+  for (const w of allWords.filter((x) => x.trashedAt)) {
+    const d = deckById.get(w.deckId);
+    if (d?.trashedAt) continue; // слово лежит внутри колоды из корзины
+    items.push({ kind: 'word', id: w.id, name: w.fr, sub: w.ru, deck: d?.name || '—', at: w.trashedAt });
+  }
+  return items.sort((a, b) => b.at - a.at);
+}
+export async function emptyTrash() {
+  for (const it of await trash()) await purge(it.kind, it.id);
 }

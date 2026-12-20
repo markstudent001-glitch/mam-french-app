@@ -9,10 +9,11 @@
 //   node tools/mf.mjs <data.json> summary
 //   node tools/mf.mjs <data.json> list "<колода>"
 //   node tools/mf.mjs <data.json> import <файл.txt> [--deck "<имя>"] [--group "<группа>"]
-//   node tools/mf.mjs <data.json> delete-deck "<колода>"
+//   node tools/mf.mjs <data.json> delete-deck "<колода>" [--forever ""]   (по умолчанию — в корзину)
+//   node tools/mf.mjs <data.json> restore-deck "<колода>"
 //   node tools/mf.mjs <data.json> rename-deck "<колода>" "<новое имя>"
 //   node tools/mf.mjs <data.json> move-deck "<колода>" "<группа>|-"
-//   node tools/mf.mjs <data.json> delete-word "<колода>" "<fr>"
+//   node tools/mf.mjs <data.json> delete-word "<колода>" "<fr>" [--forever ""]
 //   node tools/mf.mjs <data.json> set-word "<колода>" "<fr>" [--fr ..] [--ru ..] [--example ..] [--notes ..]
 //   node tools/mf.mjs <data.json> add-word "<колода>" --fr .. --ru .. [--example ..] [--notes ..]
 //   node tools/mf.mjs <data.json> rename-group "<группа>" "<новое имя>"
@@ -39,11 +40,13 @@ const now = Date.now();
 let tick = 0;
 const stamp = () => now + tick++; // уникальные возрастающие метки в пределах одного запуска
 const alive = (r) => !r.deleted;
+const live = (r) => !r.deleted && !r.trashedAt; // не в корзине
 const DIRS = ['ru2fr', 'fr2ru'];
 
 function findDeck(q) {
   const ql = q.toLowerCase();
-  const hits = data.decks.filter(alive).filter((d) => d.name.toLowerCase() === ql || d.id.startsWith(q));
+  const pool = opt.trash !== undefined ? data.decks.filter(alive) : data.decks.filter(live);
+  const hits = pool.filter((d) => d.name.toLowerCase() === ql || d.id.startsWith(q));
   if (hits.length !== 1) throw new Error(hits.length ? `несколько колод «${q}»` : `колода «${q}» не найдена`);
   return hits[0];
 }
@@ -55,7 +58,7 @@ function findGroup(name, create = false) {
   console.log(`+ группа «${name}»`);
   return ng;
 }
-const wordsOf = (deck) => data.words.filter(alive).filter((w) => w.deckId === deck.id);
+const wordsOf = (deck) => data.words.filter(live).filter((w) => w.deckId === deck.id);
 function findWord(deck, fr) {
   const w = wordsOf(deck).find((x) => x.fr.toLowerCase() === fr.toLowerCase());
   if (!w) throw new Error(`слово «${fr}» не найдено в «${deck.name}»`);
@@ -82,7 +85,7 @@ const cmds = {
     for (const d of decks) {
       const ws = wordsOf(d);
       const started = new Set(data.cards.filter((c) => alive(c) && c.deckId === d.id && c.state !== 'new').map((c) => c.wordId)).size;
-      console.log(`  [${gname(d.groupId)}] ${d.name} — ${ws.length} слов, начато ${started}  (id ${d.id.slice(0, 8)})`);
+      console.log(`  [${gname(d.groupId)}] ${d.name} — ${ws.length} слов, начато ${started}${d.trashedAt ? '  [В КОРЗИНЕ]' : ''}  (id ${d.id.slice(0, 8)})`);
     }
     return false;
   },
@@ -111,14 +114,18 @@ const cmds = {
     }
     if (r.skipped) console.log(`пропущено строк: ${r.skipped}`);
   },
+  // Удаление по умолчанию — в корзину (восстанавливается в приложении: Настройки → Корзина).
+  // --forever "" — удалить окончательно.
   'delete-deck'() {
     const d = findDeck(pos[0]);
-    const ws = wordsOf(d);
+    if (opt.forever === undefined) { d.trashedAt = stamp(); d.updatedAt = stamp(); console.log(`→ корзина: колода «${d.name}»`); return; }
+    const ws = data.words.filter(alive).filter((w) => w.deckId === d.id);
     data.cards.filter((c) => alive(c) && c.deckId === d.id).forEach(tomb);
     ws.forEach(tomb);
     tomb(d);
-    console.log(`- колода «${d.name}» и ${ws.length} слов`);
+    console.log(`- навсегда: колода «${d.name}» и ${ws.length} слов`);
   },
+  'restore-deck'() { opt.trash = ''; const d = findDeck(pos[0]); delete d.trashedAt; d.updatedAt = stamp(); console.log(`↺ «${d.name}»`); },
   'rename-deck'() { const d = findDeck(pos[0]); d.name = pos[1]; d.updatedAt = stamp(); console.log(`колода → «${pos[1]}»`); },
   'move-deck'() {
     const d = findDeck(pos[0]);
@@ -129,9 +136,10 @@ const cmds = {
   'delete-word'() {
     const d = findDeck(pos[0]);
     const w = findWord(d, pos[1]);
+    if (opt.forever === undefined) { w.trashedAt = stamp(); w.updatedAt = stamp(); console.log(`→ корзина: «${w.fr}»`); return; }
     data.cards.filter((c) => alive(c) && c.wordId === w.id).forEach(tomb);
     tomb(w);
-    console.log(`- «${w.fr}»`);
+    console.log(`- навсегда: «${w.fr}»`);
   },
   'set-word'() {
     const d = findDeck(pos[0]);

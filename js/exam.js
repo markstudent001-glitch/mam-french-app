@@ -1,6 +1,7 @@
 // Экзамен: срезовая проверка по выбранным колодам.
 // Не влияет на интервальное повторение; результат сохраняется в истории (store 'exams').
 import * as db from './db.js';
+import { liveWords } from './store.js';
 
 const DAY = 86400000;
 
@@ -65,7 +66,7 @@ export async function buildExam(deckIds, perDeck, dir) {
   const now = Date.now();
   const questions = [];
   for (const deckId of deckIds) {
-    const ws = (await db.all('words')).filter((w) => w.deckId === deckId);
+    const ws = (await liveWords()).filter((w) => w.deckId === deckId);
     const chosen = perDeck ? pick(ws, info, perDeck, now) : ws;
     for (const w of chosen) {
       const d = dir === 'mix' ? (Math.random() < 0.5 ? 'ru2fr' : 'fr2ru') : dir;

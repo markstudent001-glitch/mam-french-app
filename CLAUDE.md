@@ -9,7 +9,8 @@
 2. Все правки — только через `tools/mf-sync.sh <клон mam-french-data> "<сообщение>" <команда> …`
    (он сам делает fetch → правку → commit → push и повторяет при гонке с приложением).
    Команды `tools/mf.mjs`: `summary`, `list`, `import <файл.txt> [--deck] [--group]`, `add-word`, `set-word`,
-   `delete-word`, `delete-deck`, `rename-deck`, `move-deck`, `rename-group`, `delete-group`.
+   `delete-word`, `delete-deck`, `restore-deck`, `rename-deck`, `move-deck`, `rename-group`, `delete-group`.
+   Удаление по умолчанию кладёт в корзину (Марк восстанавливает в Настройки → Корзина); `--forever ""` — только если он явно просит удалить навсегда.
 3. Никогда не редактируй `data.json` руками и не перезаписывай его целиком: удаление — только мягкое
    (`deleted: true` + новый `updatedAt`), иначе устройства вернут запись при следующей синхронизации.
 4. Новые колоды готовь файлом в формате импорта и клади исходник в `mam-french-data/decks/`:
