@@ -1,7 +1,7 @@
 // Service worker: приложение работает офлайн.
 // Стратегия: отдаём из кэша сразу и тихо обновляем кэш из сети.
 // При изменении файлов достаточно поднять VERSION.
-const VERSION = 'v0.2.0';
+const VERSION = 'v0.2.1';
 const CACHE = 'mam-french-' + VERSION;
 const SHELL = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',
@@ -10,7 +10,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));
   // Не активируемся сами: ждём, пока пользователь нажмёт «Обновить».
 });
 self.addEventListener('activate', (e) => {
@@ -23,7 +23,7 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith(caches.open(CACHE).then(async (cache) => {
     const cached = await cache.match(req, { ignoreSearch: true });
-    const net = fetch(req).then((res) => {
+    const net = fetch(req, { cache: 'no-cache' }).then((res) => {
       if (res.ok) cache.put(req, res.clone());
       return res;
     }).catch(() => cached);

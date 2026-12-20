@@ -46,7 +46,10 @@ function b64decode(b64) {
 }
 
 async function gh(cfg, path, opts = {}) {
-  const res = await fetch(`${API}/repos/${cfg.owner}/${cfg.repo}/${path}`, {
+  const url = `${API}/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}` + (path ? '/' + path : '');
+  let res;
+  try {
+    res = await fetch(url, {
     ...opts,
     cache: 'no-store',
     headers: {
@@ -56,6 +59,9 @@ async function gh(cfg, path, opts = {}) {
       ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
     },
   });
+  } catch (e) {
+    throw new Error('Нет связи с GitHub: проверь интернет. (' + e.message + ')');
+  }
   return res;
 }
 

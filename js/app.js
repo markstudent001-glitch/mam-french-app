@@ -7,7 +7,7 @@ import { humanInterval } from './srs.js';
 import { parseImport } from './importer.js';
 import * as sync from './sync.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';
 const main = document.getElementById('main');
 
 // ---------------- роутер ----------------
@@ -603,6 +603,13 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 
 // Плашка «Доступна новая версия»: новая версия скачивается в фоне
 // и включается по нажатию, без переоткрытия приложения.
+let reloading = false;
+function reloadOnce() {
+  if (reloading) return;
+  reloading = true;
+  location.reload();
+}
+
 async function registerSW() {
   let reg;
   try { reg = await navigator.serviceWorker.register('sw.js'); } catch { return; }
@@ -611,7 +618,12 @@ async function registerSW() {
     if (!worker || !hadController || document.querySelector('.update-bar')) return;
     const bar = h('div', { class: 'update-bar card' },
       h('span', {}, 'Доступна новая версия'),
-      h('button', { class: 'btn primary', onclick: () => { bar.querySelector('button').disabled = true; worker.postMessage('skipWaiting'); } }, 'Обновить'),
+      h('button', { class: 'btn primary', onclick: () => {
+        bar.querySelector('button').disabled = true;
+        worker.addEventListener('statechange', () => { if (worker.state === 'activated') reloadOnce(); });
+        worker.postMessage('skipWaiting');
+        setTimeout(reloadOnce, 3000); // страховка, если событие не пришло
+      } }, 'Обновить'),
       h('button', { class: 'btn ghost icon-btn', title: 'Позже', onclick: () => bar.remove() }, icon(ICONS.close)));
     document.body.append(bar);
   };
@@ -620,12 +632,7 @@ async function registerSW() {
     const w = reg.installing;
     w?.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); });
   });
-  let reloading = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloading || !hadController) return;
-    reloading = true;
-    location.reload();
-  });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) reloadOnce(); });
   // Проверять обновления при возврате в приложение и раз в час.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
   setInterval(() => reg.update().catch(() => {}), 3600000);
