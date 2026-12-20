@@ -7,7 +7,7 @@ import { humanInterval } from './srs.js';
 import { parseImport } from './importer.js';
 import * as sync from './sync.js';
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.3.0';
 const main = document.getElementById('main');
 
 // ---------------- роутер ----------------
@@ -50,6 +50,14 @@ async function render() {
 window.addEventListener('hashchange', render);
 const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 
+function plural(n, one, few, many) {
+  const a = Math.abs(n) % 100, b = a % 10;
+  if (a > 10 && a < 20) return many;
+  if (b > 1 && b < 5) return few;
+  if (b === 1) return one;
+  return many;
+}
+
 // ---------------- индикатор синхронизации ----------------
 function ago(ts) {
   if (!ts) return 'ещё не было';
@@ -89,34 +97,33 @@ async function viewHome() {
 
   const page = h('div', { class: 'page' },
     h('div', { class: 'head' },
-      h('div', {}, h('h1', {}, 'Слова'), h('div', { class: 'muted small row', style: { gap: '10px' } }, `${total.words} слов · ${decks.length} колод`, syncBadge())),
-      h('div', { class: 'spacer' }),
-      h('button', { class: 'btn', onclick: () => importFlow() }, icon(ICONS.upload), 'Импорт'),
-      h('button', { class: 'btn primary', onclick: newDeck }, icon(ICONS.plus), 'Колода'),
+      h('div', { style: { flex: 1, minWidth: 0 } },
+        h('h1', {}, 'Слова'),
+        h('div', { class: 'muted small row', style: { gap: '10px', marginTop: '4px' } }, `${total.words} слов · ${decks.length} колод`, syncBadge())),
+      h('button', { class: 'btn ghost icon-btn', title: 'Импорт', 'aria-label': 'Импорт', onclick: () => importFlow() }, icon(ICONS.upload)),
     ),
   );
 
   if (decks.length) {
-    page.append(h('div', { class: 'card hero' },
-      h('div', {}, h('div', { class: 'num' }, todo), h('div', { class: 'lbl' }, todo ? 'карточек на сегодня' : 'на сегодня всё 🎉')),
-      h('div', { class: 'spacer' }),
-      h('button', { class: 'btn primary big', disabled: !todo, onclick: () => go('#/study/all') }, icon(ICONS.play), 'Учить'),
-    ));
-    page.append(h('h2', {}, 'Колоды'));
-    const list = h('div', { class: 'decks' });
+    // Большая кнопка «Сегодня» — вся плашка кликабельна.
+    page.append(h('button', { class: 'today', disabled: !todo, onclick: () => go('#/study/all') },
+      h('span', { class: 'today-text' },
+        h('span', { class: 'today-lbl' }, todo ? 'Сегодня' : 'На сегодня всё'),
+        h('span', { class: 'today-num' }, todo ? `${todo} ${plural(todo, 'карточка', 'карточки', 'карточек')}` : 'Bravo !')),
+      h('span', { class: 'today-play' }, icon(todo ? ICONS.play : ICONS.check))));
+
+    const grid = h('div', { class: 'tiles' });
     for (const d of decks) {
       const st = await store.deckStats(d.id, s);
-      list.append(h('div', { class: 'card deck', onclick: () => go('#/deck/' + d.id) },
-        h('div', { style: { flex: 1, minWidth: 0 } },
-          h('div', { class: 'name' }, d.name),
-          h('div', { class: 'meta' },
-            h('span', { class: 'chip' }, h('b', {}, st.words), 'слов'),
-            st.due ? h('span', { class: 'chip due' }, h('b', {}, st.due), 'повторить') : null,
-            st.fresh ? h('span', { class: 'chip new' }, h('b', {}, st.fresh), 'новых') : null,
-          )),
-        h('span', { class: 'go' }, icon(ICONS.chev))));
+      const learned = st.cards ? Math.round((100 * (st.cards - st.fresh)) / st.cards) : 0;
+      const status = st.due ? [st.due, 'к повтору', 'due'] : st.fresh ? [st.fresh, 'новых', 'new'] : [st.words, plural(st.words, 'слово', 'слова', 'слов'), ''];
+      grid.append(h('button', { class: 'tile', onclick: () => go('#/deck/' + d.id) },
+        h('span', { class: 'tile-name' }, d.name),
+        h('span', { class: 'tile-bar' }, h('i', { style: { width: learned + '%' } })),
+        h('span', { class: 'tile-meta ' + status[2] }, h('b', {}, status[0]), ' ', status[1])));
     }
-    page.append(list);
+    grid.append(h('button', { class: 'tile tile-add', onclick: newDeck }, icon(ICONS.plus), 'Колода'));
+    page.append(grid);
   } else {
     page.append(h('div', { class: 'card empty' },
       h('div', { class: 'big' }, 'Bonjour !'),
@@ -245,6 +252,7 @@ async function editWord(deckId, word = null) {
 async function viewStudy(deckId, extraNew = 0) {
   const deck = deckId ? await db.get('decks', deckId) : null;
   const { queue, words, settings } = await store.buildQueue(deckId, { extraNew });
+  const deckNames = new Map((await store.decks()).map((d) => [d.id, d.name]));
   const backHref = deckId ? '#/deck/' + deckId : '#/';
   const totalAtStart = queue.length;
   const session = { done: 0, correct: 0, errors: {}, again: 0 };
@@ -304,7 +312,10 @@ async function viewStudy(deckId, extraNew = 0) {
     const actions = h('div', { class: 'actions' }, btnSkip, btnCheck);
 
     const q = h('div', { class: 'card q' },
-      h('div', { class: 'dir' }, h('span', { class: 'tag' + (card.state === 'new' ? ' new' : '') }, card.state === 'new' ? 'новое' : 'повтор'), dir.label),
+      h('div', { class: 'dir' },
+        h('span', { class: 'tag deck' }, deckNames.get(card.deckId) || ''),
+        h('span', { class: 'tag' }, dir.label),
+        card.state === 'new' ? h('span', { class: 'tag new' }, 'новое') : null),
       h('div', { class: 'prompt', lang: dir.ask }, word[dir.ask]),
       // Заметки показываем только при вопросе с русского (во FR→RU они бы выдали ответ).
       dir.ask === 'ru' && word.notes ? h('div', { class: 'prompt-notes' }, word.notes) : null,
@@ -335,6 +346,8 @@ async function viewStudy(deckId, extraNew = 0) {
         typo: [ICONS.x, 'Опечатка'],
         wrong: [ICONS.x, giveUp ? 'Правильный ответ' : 'Неверно'],
       }[res.verdict];
+      if ((res.verdict === 'typo' || res.verdict === 'wrong') && res.errors.includes('article') && !res.errors.includes('wrong')) VERD[1] = 'Не тот артикль';
+      if (res.verdict === 'typo' && res.errors.includes('article')) VERD[1] = 'Не тот артикль';
       const prev = store.preview(card, Date.now(), settings.retention);
       const nextIn = h('span', { class: 'next-in' }, 'снова через ' + humanInterval(prev[grade]));
       const box = h('div', { class: 'result ' + cls },
