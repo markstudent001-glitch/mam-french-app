@@ -7,6 +7,9 @@ const DB_VERSION = 1;
 export const STORES = ['decks', 'words', 'cards', 'reviews', 'meta'];
 
 let dbPromise = null;
+let changeHook = null;
+/** Вызывается после любых локальных изменений данных (для синхронизации). */
+export function onChange(fn) { changeHook = fn; }
 
 function open() {
   if (dbPromise) return dbPromise;
@@ -89,6 +92,7 @@ export async function put(store, rows, { keepTimestamps = false } = {}) {
     os.put(r);
   }
   await txDone(tx);
+  changeHook?.(store);
   return rows;
 }
 
@@ -106,6 +110,7 @@ export async function remove(store, ids) {
     };
   }
   await txDone(tx);
+  changeHook?.(store);
 }
 
 export async function getMeta(key, fallback = null) {

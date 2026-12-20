@@ -5,8 +5,9 @@ import * as db from './db.js';
 import { check, gradeFor, ERROR_LABELS } from './check.js';
 import { humanInterval } from './srs.js';
 import { parseImport } from './importer.js';
+import * as sync from './sync.js';
 
-export const VERSION = '0.1.1';
+export const VERSION = '0.2.0';
 const main = document.getElementById('main');
 
 // ---------------- роутер ----------------
@@ -49,6 +50,35 @@ async function render() {
 window.addEventListener('hashchange', render);
 const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 
+// ---------------- индикатор синхронизации ----------------
+function ago(ts) {
+  if (!ts) return 'ещё не было';
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return 'только что';
+  if (m < 60) return m + ' мин назад';
+  const hh = Math.round(m / 60);
+  if (hh < 24) return hh + ' ч назад';
+  return new Date(ts).toLocaleDateString('ru-RU');
+}
+function syncBadge() {
+  const el = h('a', { class: 'sync-badge', href: '#/settings', title: 'Синхронизация' });
+  const off = sync.onStatus((st) => {
+    if (!el.isConnected && el.dataset.mounted) { off(); return; }
+    el.dataset.mounted = '1';
+    const map = {
+      off: ['', 'синхронизация выкл.'],
+      idle: ['', 'синхронизация'],
+      syncing: ['busy', 'синхронизирую…'],
+      ok: ['ok', 'синхр. ' + ago(st.lastSync)],
+      offline: ['warn', 'нет сети'],
+      error: ['bad', 'ошибка синхронизации'],
+    }[st.status] || ['', ''];
+    el.className = 'sync-badge ' + map[0];
+    el.replaceChildren(h('i'), map[1]);
+  });
+  return el;
+}
+
 // ---------------- Слова: колоды ----------------
 async function viewHome() {
   const s = await store.settings();
@@ -59,7 +89,7 @@ async function viewHome() {
 
   const page = h('div', { class: 'page' },
     h('div', { class: 'head' },
-      h('div', {}, h('h1', {}, 'Слова'), h('div', { class: 'muted small' }, `${total.words} слов · ${decks.length} колод`)),
+      h('div', {}, h('h1', {}, 'Слова'), h('div', { class: 'muted small row', style: { gap: '10px' } }, `${total.words} слов · ${decks.length} колод`, syncBadge())),
       h('div', { class: 'spacer' }),
       h('button', { class: 'btn', onclick: () => importFlow() }, icon(ICONS.upload), 'Импорт'),
       h('button', { class: 'btn primary', onclick: newDeck }, icon(ICONS.plus), 'Колода'),
@@ -474,13 +504,15 @@ async function viewSettings() {
         h('span', { class: 'chip' }, h('b', {}, stats.total ? Math.round((100 * stats.correct) / stats.total) + '%' : '—'), 'точность')),
       byErr.length ? h('div', { style: { marginTop: '12px' } }, h('div', { class: 'muted small' }, 'Мои слабые места:'),
         h('div', { class: 'errs' }, byErr.map(([k, n]) => h('span', { class: 'chip' }, ERROR_LABELS[k] || k, h('b', {}, n))))) : null),
+    h('h2', {}, 'Синхронизация'),
+    await syncSection(),
     h('h2', {}, 'Данные'),
     h('div', { class: 'card', style: { padding: '18px' } },
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: exportBackup }, icon(ICONS.download), 'Экспорт бэкапа (.json)'),
         h('button', { class: 'btn', onclick: () => importFlow() }, icon(ICONS.upload), 'Импорт')),
       h('p', { class: 'muted small', style: { marginBottom: 0 } },
-        'Данные хранятся на этом устройстве. Последний бэкап: ' + (lastBackup ? new Date(lastBackup).toLocaleString('ru-RU') : 'ещё не делался') + '. Синхронизация между устройствами — в следующей версии.')),
+        'Данные хранятся на этом устройстве. Последний бэкап: ' + (lastBackup ? new Date(lastBackup).toLocaleString('ru-RU') : 'ещё не делался') + '.')),
     h('h2', {}, 'Опасная зона'),
     h('div', { class: 'card', style: { padding: '18px' } },
       h('button', { class: 'btn danger', onclick: async () => {
@@ -489,6 +521,57 @@ async function viewSettings() {
         }
       } }, 'Стереть всё')),
     h('p', { class: 'muted small', style: { textAlign: 'center', marginTop: '28px' } }, 'Mam French v' + VERSION));
+}
+
+async function syncSection() {
+  const cfg = await sync.getConfig();
+  const box = h('div', { class: 'card', style: { padding: '18px' } });
+  if (cfg) {
+    const status = h('div', { class: 'row' }, syncBadge());
+    const err = h('div', { class: 'small', style: { color: 'var(--bad)' } });
+    sync.onStatus((st) => { err.textContent = st.status === 'error' ? st.message : ''; });
+    box.append(
+      h('div', { class: 'small muted', style: { marginBottom: '8px' } }, `Репозиторий: ${cfg.owner}/${cfg.repo}`),
+      status, err,
+      h('div', { class: 'row', style: { marginTop: '12px' } },
+        h('button', { class: 'btn primary', onclick: async () => {
+          try {
+            const r = await sync.syncNow();
+            toast(r ? `Готово${r.pulled ? ': получено записей ' + r.pulled : ''}${r.pushed ? ', изменения отправлены' : ''}` : 'Синхронизация недоступна');
+            if (r?.pulled) render();
+          } catch (e) { toast(e.message, 5000); }
+        } }, 'Синхронизировать сейчас'),
+        h('button', { class: 'btn ghost danger', onclick: async () => {
+          if (await confirmDialog('Отключить синхронизацию?', 'Данные на устройстве и в GitHub останутся. Токен будет удалён с этого устройства.', 'Отключить')) {
+            await sync.setConfig(null); render();
+          }
+        } }, 'Отключить')));
+    return box;
+  }
+  const owner = h('input', { type: 'text', placeholder: 'логин на GitHub', value: 'markstudent001-glitch', autocapitalize: 'off', spellcheck: 'false' });
+  const repo = h('input', { type: 'text', placeholder: 'mam-french-data', value: 'mam-french-data', autocapitalize: 'off', spellcheck: 'false' });
+  const token = h('input', { type: 'password', placeholder: 'github_pat_…', autocomplete: 'off', spellcheck: 'false' });
+  box.append(
+    h('p', { class: 'small muted', style: { marginTop: 0 } },
+      'Данные хранятся в отдельном приватном репозитории (файл data.json). Токен остаётся только на этом устройстве. Как получить токен — в README репозитория приложения, раздел «Синхронизация».'),
+    h('label', { class: 'field' }, h('span', {}, 'Владелец'), owner),
+    h('label', { class: 'field' }, h('span', {}, 'Репозиторий с данными (приватный)'), repo),
+    h('label', { class: 'field' }, h('span', {}, 'Fine-grained токен'), token),
+    h('button', { class: 'btn primary', onclick: async (e) => {
+      const c = { owner: owner.value.trim(), repo: repo.value.trim(), token: token.value.trim() };
+      if (!c.owner || !c.repo || !c.token) { toast('Заполни все три поля'); return; }
+      e.target.disabled = true;
+      try {
+        const r = await sync.testConfig(c);
+        if (r === 'warning-public' && !(await confirmDialog('Репозиторий публичный', 'Твои слова и прогресс будут видны всем. Лучше сделать его приватным. Всё равно продолжить?', 'Продолжить'))) return;
+        await sync.setConfig(c);
+        const res = await sync.syncNow();
+        toast(`Подключено${res?.pulled ? ': получено записей ' + res.pulled : ''}`);
+        sync.init();
+        render();
+      } catch (err) { toast(err.message, 5000); } finally { e.target.disabled = false; }
+    } }, 'Подключить'));
+  return box;
 }
 
 // ---------------- Заглушки разделов ----------------
@@ -504,7 +587,16 @@ function viewSoon(sec) {
 }
 
 // ---------------- запуск ----------------
+db.onChange(() => sync.markDirty());
+sync.onStatus((st) => {
+  // Пришли изменения с другого устройства — перерисовать экран (но не во время тренировки).
+  if (st.status === 'ok' && st.pulled && !document.body.classList.contains('studying') && !document.querySelector('.overlay')) {
+    st.pulled = 0;
+    render();
+  }
+});
 render();
+sync.init();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   registerSW();
 }
