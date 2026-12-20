@@ -25,3 +25,7 @@ test('Quizlet: «перевод — пример» разделяется', () =
   const r = parseImport('finir\tзаканчивать — Je finis mon travail.\n');
   assert.deepEqual(r.decks[0].words[0], { fr: 'finir', ru: 'заканчивать', example: 'Je finis mon travail.', notes: '' });
 });
+test('#group: задаёт группу колоды', () => {
+  const r = parseImport('#deck:Кухня\n#group:A1\nla fourchette\tвилка\n');
+  assert.equal(r.decks[0].group, 'A1');
+});

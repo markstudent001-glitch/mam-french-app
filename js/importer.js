@@ -81,6 +81,7 @@ export function parseImport(text, fileName = '') {
   let sep = null;
   let deck = fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Импорт';
   let deckColumn = null;
+  let group = null;
   let html = true;
   const rows = [];
   for (const raw of t.split(/\r?\n/)) {
@@ -91,6 +92,7 @@ export function parseImport(text, fileName = '') {
         const k = m[1].trim().toLowerCase(), v = m[2].trim();
         if (k === 'separator') sep = { tab: '\t', semicolon: ';', comma: ',', pipe: '|', space: ' ', colon: ':' }[v.toLowerCase()] ?? v;
         else if (k === 'deck') deck = v;
+        else if (k === 'group') group = v;
         else if (k === 'deck column') deckColumn = parseInt(v, 10) - 1;
         else if (k === 'html') html = v !== 'false';
       }
@@ -119,5 +121,5 @@ export function parseImport(text, fileName = '') {
     if (!decks.has(name)) decks.set(name, []);
     decks.get(name).push(w);
   }
-  return { kind: 'cards', decks: [...decks].map(([name, words]) => ({ name, words })), skipped };
+  return { kind: 'cards', decks: [...decks].map(([name, words]) => ({ name, words, group })), skipped };
 }

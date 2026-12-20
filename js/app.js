@@ -9,7 +9,7 @@ import * as sync from './sync.js';
 import * as exam from './exam.js';
 import { t, count, getLang, setLang, LANGS } from './i18n.js';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.5.1';
 const main = document.getElementById('main');
 const WORDS = [['слово', 'слова', 'слов'], ['mot', 'mots']];
 const CARDS = [['карточка', 'карточки', 'карточек'], ['carte', 'cartes']];
@@ -863,7 +863,7 @@ async function importFlow(targetDeckId = null) {
     r.decks.flatMap((d) => d.words.slice(0, 6).map((w) => h('tr', {}, h('td', {}, h('b', {}, w.fr)), h('td', {}, w.ru), h('td', { class: 'muted' }, w.example))))));
   const plan = r.decks.map((d) => {
     const existing = targetDeck || decks.find((x) => x.name === d.name);
-    return h('li', {}, h('span', { style: { flex: 1 } }, existing ? t('→ «{n}»', { n: existing.name }) : t('+ новая колода «{n}»', { n: d.name })), h('span', { class: 'chip' }, words(d.words.length)));
+    return h('li', {}, h('span', { style: { flex: 1 } }, existing ? t('→ «{n}»', { n: existing.name }) : t('+ новая колода «{n}»', { n: d.name }), d.group ? h('span', { class: 'chip', style: { marginLeft: '8px' } }, d.group) : null), h('span', { class: 'chip' }, words(d.words.length)));
   });
   const ok = await modal(t('Найдено {n} слов', { n: total }), h('div', {},
     h('ul', { class: 'card list-plain', style: { marginBottom: '12px' } }, plan),
@@ -874,9 +874,18 @@ async function importFlow(targetDeckId = null) {
   ]);
   if (!ok) return;
   let added = 0, lastDeck = null;
+  const groups = await store.groups();
   for (const d of r.decks) {
+    // «#group:A1» в файле: найти или создать группу.
+    let groupId = null;
+    if (d.group) {
+      let g = groups.find((x) => x.name.toLowerCase() === d.group.toLowerCase());
+      if (!g) { g = await store.createGroup(d.group); groups.push(g); }
+      groupId = g.id;
+    }
     let deck = targetDeck || decks.find((x) => x.name === d.name);
-    if (!deck) { deck = await store.createDeck(d.name); decks.push(deck); }
+    if (!deck) { deck = await store.createDeck(d.name, groupId); decks.push(deck); }
+    else if (groupId && !deck.groupId) await store.setDeckGroup(deck.id, groupId);
     added += await store.addWords(deck.id, d.words);
     lastDeck = deck;
   }

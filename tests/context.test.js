@@ -21,3 +21,6 @@ test('нет совпадения — null', () => {
   assert.equal(makeCloze('être', 'Je suis content.'), null);
   assert.equal(makeCloze('parler', ''), null);
 });
+test('составное существительное без артикля в примере', () => {
+  assert.equal(makeCloze('la cuillère à café', 'Je mélange le café avec une cuillère à café.').answer, 'cuillère à café');
+});

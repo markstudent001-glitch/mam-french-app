@@ -31,7 +31,7 @@ export function makeCloze(fr, example) {
   const fex = fold(ex);
   for (const head of heads(fr)) {
     // 1) Выражение целиком (например «à côté de», «avoir besoin»).
-    const phrase = fold(head);
+    const phrase = fold(head.replace(ARTICLES, ''));
     if (phrase.includes(' ')) {
       const i = fex.indexOf(phrase);
       if (i >= 0) return { before: ex.slice(0, i), answer: ex.slice(i, i + phrase.length), after: ex.slice(i + phrase.length) };
