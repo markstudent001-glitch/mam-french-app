@@ -1,0 +1,184 @@
+// Предметная логика поверх хранилища: колоды, слова, карточки, ответы.
+import * as db from './db.js';
+import { newCardState, schedule, dayStart } from './srs.js';
+
+export const DIRECTIONS = {
+  ru2fr: { label: 'RU → FR', ask: 'ru', answer: 'fr' },
+  fr2ru: { label: 'FR → RU', ask: 'fr', answer: 'ru' },
+};
+
+export const DEFAULT_SETTINGS = { newPerDay: 20, directions: ['ru2fr', 'fr2ru'], retention: 0.9 };
+
+export async function settings() {
+  return { ...DEFAULT_SETTINGS, ...(await db.getMeta('settings', {})) };
+}
+export async function saveSettings(s) {
+  await db.setMeta('settings', s);
+}
+
+// ---------- колоды ----------
+export async function decks() {
+  const list = await db.all('decks');
+  return list.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
+}
+export async function createDeck(name) {
+  const d = { id: db.uid(), name: name.trim(), createdAt: Date.now() };
+  await db.put('decks', d);
+  return d;
+}
+export async function renameDeck(id, name) {
+  const d = await db.get('decks', id);
+  d.name = name.trim();
+  await db.put('decks', d);
+}
+export async function deleteDeck(id) {
+  const words = await db.byIndex('words', 'deckId', id);
+  const cards = await db.byIndex('cards', 'deckId', id);
+  await db.remove('cards', cards.map((c) => c.id));
+  await db.remove('words', words.map((w) => w.id));
+  await db.remove('decks', id);
+}
+
+// ---------- слова ----------
+export async function words(deckId) {
+  const list = await db.byIndex('words', 'deckId', deckId);
+  return list.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function saveWord(deckId, fields, id = null) {
+  const clean = {
+    fr: (fields.fr || '').trim(),
+    ru: (fields.ru || '').trim(),
+    example: (fields.example || '').trim(),
+    notes: (fields.notes || '').trim(),
+  };
+  if (!clean.fr || !clean.ru) throw new Error('Нужны и французский, и русский');
+  if (id) {
+    const w = await db.get('words', id);
+    Object.assign(w, clean);
+    await db.put('words', w);
+    return w;
+  }
+  const w = { id: db.uid(), deckId, createdAt: Date.now(), ...clean };
+  await db.put('words', w);
+  await db.put('cards', Object.keys(DIRECTIONS).map((dir) => ({
+    id: db.uid(), wordId: w.id, deckId, mode: 'translate', dir, ...newCardState(),
+  })));
+  return w;
+}
+
+/** Массовое добавление (импорт). Дубликаты по fr+ru внутри колоды пропускаются. */
+export async function addWords(deckId, list) {
+  const existing = new Set((await words(deckId)).map((w) => (w.fr + '|' + w.ru).toLowerCase()));
+  const now = Date.now();
+  const ws = [], cs = [];
+  let i = 0;
+  for (const f of list) {
+    const key = (f.fr + '|' + f.ru).toLowerCase();
+    if (existing.has(key)) continue;
+    existing.add(key);
+    const w = { id: db.uid(), deckId, createdAt: now + i++, fr: f.fr, ru: f.ru, example: f.example || '', notes: f.notes || '' };
+    ws.push(w);
+    for (const dir of Object.keys(DIRECTIONS)) cs.push({ id: db.uid(), wordId: w.id, deckId, mode: 'translate', dir, ...newCardState() });
+  }
+  if (ws.length) {
+    await db.put('words', ws);
+    await db.put('cards', cs);
+  }
+  return ws.length;
+}
+
+export async function deleteWord(id) {
+  const cards = await db.byIndex('cards', 'wordId', id);
+  await db.remove('cards', cards.map((c) => c.id));
+  await db.remove('words', id);
+}
+
+// ---------- статистика и очередь ----------
+async function cardsFor(deckId) {
+  return deckId ? db.byIndex('cards', 'deckId', deckId) : db.all('cards');
+}
+
+export async function newIntroducedToday() {
+  const since = dayStart();
+  const reviews = await db.all('reviews');
+  return reviews.filter((r) => r.ts >= since && r.wasNew).length;
+}
+
+export async function deckStats(deckId, s = null) {
+  s = s || (await settings());
+  const now = Date.now();
+  const cards = (await cardsFor(deckId)).filter((c) => s.directions.includes(c.dir));
+  const wordCount = new Set(cards.map((c) => c.wordId)).size;
+  let fresh = 0, due = 0, learning = 0, mature = 0;
+  for (const c of cards) {
+    if (c.state === 'new') fresh++;
+    else if (c.due <= now) due++;
+    if (c.state === 'learning') learning++;
+    if (c.state === 'review' && c.stability >= 21) mature++;
+  }
+  return { words: wordCount, cards: cards.length, fresh, due, learning, mature };
+}
+
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/**
+ * Очередь сессии: сначала просроченные повторения, затем новые
+ * (не больше дневного лимита). Две карточки одного слова не идут подряд.
+ */
+export async function buildQueue(deckId, { extraNew = 0 } = {}) {
+  const s = await settings();
+  const now = Date.now();
+  const cards = (await cardsFor(deckId)).filter((c) => s.directions.includes(c.dir));
+  const due = cards.filter((c) => c.state !== 'new' && c.due <= now).sort((a, b) => a.due - b.due);
+  const left = Math.max(0, s.newPerDay - (await newIntroducedToday())) + extraNew;
+  const wordsById = new Map((deckId ? await words(deckId) : await db.all('words')).map((w) => [w.id, w]));
+  // Новые: в порядке добавления слов, направления вперемешку.
+  const fresh = cards.filter((c) => c.state === 'new' && wordsById.has(c.wordId))
+    .sort((a, b) => wordsById.get(a.wordId).createdAt - wordsById.get(b.wordId).createdAt || (a.dir < b.dir ? -1 : 1))
+    .slice(0, left);
+  const q = [...due, ...shuffle(fresh)];
+  // Разнести соседние карточки одного слова.
+  for (let i = 1; i < q.length; i++) {
+    if (q[i].wordId === q[i - 1].wordId) {
+      const j = q.findIndex((c, k) => k > i && c.wordId !== q[i - 1].wordId);
+      if (j > 0) [q[i], q[j]] = [q[j], q[i]];
+    }
+  }
+  return { queue: q, words: wordsById, settings: s };
+}
+
+/** Записать ответ: журнал + новое состояние карточки. */
+export async function recordReview(card, grade, meta) {
+  const s = await settings();
+  const now = Date.now();
+  const next = schedule(card, grade, now, s.retention);
+  await db.put('cards', next);
+  await db.put('reviews', {
+    id: db.uid(), cardId: card.id, wordId: card.wordId, deckId: card.deckId,
+    mode: card.mode, dir: card.dir, ts: now, grade, wasNew: card.state === 'new',
+    answer: meta.answer, verdict: meta.verdict, errors: meta.errors || [], peeked: !!meta.peeked,
+  });
+  return next;
+}
+
+/** Предпросмотр: через сколько покажется карточка при каждой оценке. */
+export function preview(card, now = Date.now(), retention = 0.9) {
+  const out = {};
+  for (const g of [1, 2, 3, 4]) out[g] = schedule(card, g, now, retention).due - now;
+  return out;
+}
+
+export async function errorStats(days = 30) {
+  const since = Date.now() - days * 86400000;
+  const rs = (await db.all('reviews')).filter((r) => r.ts >= since);
+  const by = {};
+  for (const r of rs) for (const e of r.errors || []) by[e] = (by[e] || 0) + 1;
+  return { total: rs.length, correct: rs.filter((r) => r.grade >= 3).length, by };
+}
