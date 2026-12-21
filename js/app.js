@@ -9,7 +9,7 @@ import * as sync from './sync.js';
 import * as exam from './exam.js';
 import { t, count, getLang, setLang, LANGS } from './i18n.js';
 
-export const VERSION = '0.6.2';
+export const VERSION = '0.6.3';
 const main = document.getElementById('main');
 const WORDS = [['слово', 'слова', 'слов'], ['mot', 'mots']];
 const CARDS = [['карточка', 'карточки', 'карточек'], ['carte', 'cartes']];
@@ -439,11 +439,18 @@ async function viewStudy(deckId, mode = null, extraNew = 0) {
     if (!word || (card.mode === 'context' && !cloze)) { queue.shift(); return showCard(); }
 
     // Что спрашиваем и что ждём в ответ.
+    let peeked = false;
     let askLang, ansLang, expected, dirLabel, promptEl, notesEl = null;
     if (card.mode === 'context') {
       askLang = 'fr'; ansLang = 'fr'; expected = cloze.answer; dirLabel = t('Контекст');
       promptEl = h('div', { class: 'prompt cloze', lang: 'fr' }, cloze.before, h('span', { class: 'gap' }, '\u2002'.repeat(Math.max(4, Math.min(12, cloze.answer.length)))), cloze.after);
-      notesEl = h('div', { class: 'prompt-notes' }, h('span', { lang: 'fr' }, word.fr), ' — ', h('span', { lang: 'ru' }, word.ru));
+      // Без подсказки: французское слово не показываем. По кнопке — только русский перевод (оценка снижается).
+      const hintBtn = h('button', { class: 'hint-btn', type: 'button', onclick: () => {
+        peeked = true;
+        hintBtn.replaceWith(h('div', { class: 'prompt-notes hint-shown', lang: 'ru' }, word.ru));
+        input.focus();
+      } }, icon(ICONS.eye), t('Подсказка'));
+      notesEl = hintBtn;
     } else {
       const dir = store.DIRECTIONS[card.dir];
       askLang = dir.ask; ansLang = dir.answer; expected = word[dir.answer]; dirLabel = dir.label;
@@ -478,8 +485,9 @@ async function viewStudy(deckId, mode = null, extraNew = 0) {
       if (checked) return;
       if (!giveUp && !input.value.trim()) { input.classList.add('shake'); setTimeout(() => input.classList.remove('shake'), 300); return; }
       checked = true;
+      q.querySelector('.hint-btn')?.remove();
       res = giveUp ? { verdict: 'wrong', target: expected, ops: [], errors: ['wrong'] } : check(input.value, expected, ansLang);
-      grade = gradeFor(res.verdict);
+      grade = gradeFor(res.verdict, { peeked });
       input.readOnly = true;
       const cls = res.verdict === 'correct' ? 'ok' : res.verdict === 'accent' ? 'warn' : 'bad';
       input.classList.add(cls);
@@ -495,7 +503,7 @@ async function viewStudy(deckId, mode = null, extraNew = 0) {
       const full = card.mode === 'context'
         ? h('div', { class: 'full' },
           h('div', { lang: 'fr' }, cloze.before, h('b', { class: 'filled' }, cloze.answer), cloze.after),
-          word.notes ? h('div', { class: 'ex' }, word.notes) : null)
+          h('div', { class: 'ex' }, h('span', { lang: 'fr' }, word.fr), ' — ', h('span', { lang: 'ru' }, word.ru), word.notes ? ' · ' + word.notes : ''))
         : h('div', { class: 'full' },
           h('div', { lang: ansLang }, h('b', {}, expected)),
           word.example ? h('div', { class: 'ex', lang: 'fr' }, word.example) : null,
@@ -523,7 +531,7 @@ async function viewStudy(deckId, mode = null, extraNew = 0) {
     async function next() {
       if (moving) return;
       moving = true;
-      const updated = await store.recordReview(card, grade, { answer: input.value, verdict: res.verdict, errors: res.errors });
+      const updated = await store.recordReview(card, grade, { answer: input.value, verdict: res.verdict, errors: res.errors, peeked });
       session.done++;
       if (grade >= 2) session.correct++;
       else session.again++;

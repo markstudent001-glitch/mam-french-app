@@ -161,6 +161,7 @@ const FR = {
   'Очистить': 'Vider',
   'Корзина очищена': 'Corbeille vidée',
   'Очистить корзину': 'Vider la corbeille',
+  'Подсказка': 'Indice',
   // заглушки
   'Управление глаголов': 'Rection des verbes', 'Устойчивые обороты по той же системе упражнений.': 'Expressions figées, avec le même système d’exercices.',
   'Глагол + предлог: penser à, avoir besoin de, manquer à…': 'Verbe + préposition : penser à, avoir besoin de, manquer à…',
