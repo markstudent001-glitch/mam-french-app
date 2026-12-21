@@ -1,7 +1,7 @@
 // Service worker: приложение работает офлайн.
 // Стратегия: отдаём из кэша сразу и тихо обновляем кэш из сети.
 // При изменении файлов достаточно поднять VERSION.
-const VERSION = 'v0.6.1';
+const VERSION = 'v0.6.2';
 const CACHE = 'mam-french-' + VERSION;
 const SHELL = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',

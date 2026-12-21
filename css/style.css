@@ -466,9 +466,8 @@ a.bar-row:hover { background: var(--surface-2); }
   .prompt-notes { font-size: 13px; }
   .answer-row { margin-top: 12px; }
   .answer-row .answer { font-size: 18px; padding: 11px 13px; }
-  .accents { flex-wrap: nowrap; overflow-x: auto; gap: 5px; margin: 8px -16px 0; padding: 0 16px 2px; scrollbar-width: none; }
-  .accents::-webkit-scrollbar { display: none; }
-  .accents button { flex: none; min-width: 34px; height: 34px; font-size: 15px; }
+  .accents { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+  .accents button { min-width: 0; height: 36px; font-size: 16px; }
   .result { margin-top: 10px; padding: 10px 12px; }
   .diff { font-size: 16px; margin-top: 6px; line-height: 1.7; }
   .diff .lab { width: 80px; }
