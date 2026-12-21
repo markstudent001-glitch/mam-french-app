@@ -3,7 +3,7 @@
 Подробные задачи — в [Issues](https://github.com/markstudent001-glitch/mam-french-app/issues).
 
 ## Следующее
-- [ ] **Режим «Род»**: тренировка артиклей le/la по словам, где путаю род — [#1](https://github.com/markstudent001-glitch/mam-french-app/issues/1)
+- [ ] **Режим «Род»**: вписываю артикль сам (le/la; для l’-слов un/une) по словам, где путаю род — [#1](https://github.com/markstudent001-glitch/mam-french-app/issues/1)
 - [ ] Перенос старых колод из Anki (глаголы 1–3 групп, управление глаголов)
 
 ## Разделы
