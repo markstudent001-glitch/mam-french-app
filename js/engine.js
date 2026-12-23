@@ -257,8 +257,8 @@ export const deckProgress = (id) => progress(deckItems(id));
 export const wordLevel = (w) => stages(w).filter((st) => card(`w:${w.id}:${st}`)?.state === 'review').length;
 
 /** Следующее правило: всё, на что оно опирается, уже начато или известно. */
-export function nextNode() {
-  const ok = (id) => { const s = nodeState(id); return s.known || s.started; };
+export function nextNode(also = new Set()) {
+  const ok = (id) => { if (also.has(id)) return true; const s = nodeState(id); return s.known || s.started; };
   const free = NODES.filter((n) => !ok(n.id) && [n.up, ...(n.also || [])].filter(Boolean).every(ok));
   return free.sort((a, b) => a.lv.localeCompare(b.lv) || NODES.indexOf(a) - NODES.indexOf(b))[0] || null;
 }

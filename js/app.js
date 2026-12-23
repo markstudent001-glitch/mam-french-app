@@ -9,7 +9,7 @@ import { VERBS, verb, conj, subject, derive, participle, lookup, TENSES, PERSONS
 import { parseImport } from './importer.js';
 import { t, getLang, setLang } from './i18n.js';
 
-export const VERSION = 'next 1.0.1';
+export const VERSION = 'next 1.0.2';
 const main = document.getElementById('main'), nav = document.getElementById('nav');
 const mem = {}; // выбранные вкладки и фильтры живут до закрытия
 let job = null; // текущая тренировка
@@ -96,10 +96,11 @@ function home() {
 }
 function onboarding() {
   const pick = async (lv) => {
-    for (const n of NODES) if (n.lv <= lv) await E.setNode(n.id, { known: true });
-    const first = E.nextNode();
-    if (first) await E.setNode(first.id, { started: true });
-    await db.put('decks', { ...db.get('decks', 'b-kitchen'), active: true });
+    // Одной записью: закрыл приложение сразу после выбора — уровень всё равно сохранён.
+    const known = NODES.filter((n) => n.lv <= lv).map((n) => ({ id: n.id, known: true }));
+    const ids = new Set(known.map((n) => n.id));
+    const first = E.nextNode(ids);
+    await Promise.all([db.put('nodes', [...known, ...(first ? [{ id: first.id, started: true }] : [])]), db.put('decks', { ...db.get('decks', 'b-kitchen'), active: true })]);
     render();
   };
   return h('div', {}, h('h1', {}, t('Что ты уже знаешь?')), h('p', { class: 'muted', style: { margin: '8px 0 20px' } }, t('Отмечу это на схеме, чтобы не начинать с нуля.')),
