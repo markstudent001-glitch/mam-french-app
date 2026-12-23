@@ -32,7 +32,8 @@ const PLACEHOLDERS = /\b(qqn\/qqch|qqch\/qqn|qqn|qqch|qch|qn|quelqu'un|quelque c
  * ru: варианты ещё и через «,» и «/».
  */
 export function variants(expected, lang) {
-  const sep = lang === 'ru' ? /[;|,/]/ : /[;|]/;
+  // запятая внутри скобок — часть пояснения, а не разделитель
+  const sep = lang === 'ru' ? /[;|,/](?![^(]*\))/ : /[;|]/;
   const out = new Set();
   const parts = (expected || '').split(sep).map((p) => p.trim()).filter(Boolean);
   for (const p of parts) {
@@ -47,6 +48,7 @@ export function variants(expected, lang) {
       }
     }
   }
+  if (lang === 'ru') { out.add(norm(expected)); out.add(norm((expected || '').replace(/\([^)]*\)/g, ' '))); } // перечислил все варианты сразу
   return [...out];
 }
 

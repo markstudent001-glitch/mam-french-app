@@ -1,1108 +1,439 @@
-// Точка входа: роутер по hash (#/...) и экраны приложения.
-import { h, icon, ICONS, toast, modal, confirmDialog, promptDialog, accentBar, download, pickFile, answerInput } from './ui.js';
-import * as store from './store.js';
+// Экраны и навигация. Четыре раздела: Сегодня, Схема, Словарь, Прогресс.
+import { h, icon, toast, modal, confirmDialog, accentBar, download, pickFile, rich, mixed, speak, canSpeak } from './ui.js';
 import * as db from './db.js';
-import { check, gradeFor, ERROR_LABELS } from './check.js';
-import { makeCloze } from './context.js';
-import { parseImport } from './importer.js';
+import * as E from './engine.js';
 import * as sync from './sync.js';
-import * as exam from './exam.js';
-import { t, count, getLang, setLang, LANGS } from './i18n.js';
+import { runner, segs, stepsView, saveExam } from './run.js';
+import { NODES, SECTIONS, GOV, node, children } from '../content/grammar.js';
+import { VERBS, verb, conj, subject, derive, participle, lookup, TENSES, PERSONS } from './conj.js';
+import { parseImport } from './importer.js';
+import { t, getLang, setLang } from './i18n.js';
 
-export const VERSION = '0.6.3';
-const main = document.getElementById('main');
-const WORDS = [['слово', 'слова', 'слов'], ['mot', 'mots']];
-const CARDS = [['карточка', 'карточки', 'карточек'], ['carte', 'cartes']];
+export const VERSION = 'next 1.0.0';
+const main = document.getElementById('main'), nav = document.getElementById('nav');
+const mem = {}; // выбранные вкладки и фильтры живут до закрытия
+let job = null; // текущая тренировка
+let lastHash = '#/';
+let path = '#/'; // в превью адресная строка не меняется, путь живёт здесь
+const here = () => (globalThis.PREVIEW ? path : decodeURIComponent(location.hash || '#/'));
 
-// ---------------- роутер ----------------
-const routes = [
-  [/^#?\/?$/, () => viewHome()],
-  [/^#\/deck\/([^/]+)$/, (m) => viewDeck(m[1])],
-  [/^#\/deck\/([^/]+)\/words$/, (m) => viewWords(m[1])],
-  [/^#\/study\/([^/]+)(?:\/(translate|context))?$/, (m) => viewStudy(m[1] === 'all' ? null : m[1], m[2] || null)],
-  [/^#\/exam$/, () => viewExamSetup()],
-  [/^#\/exam\/run$/, () => viewExamRun()],
-  [/^#\/history$/, () => viewHistory()],
-  [/^#\/history\/([^/]+)$/, (m) => viewExamDetail(m[1])],
-  [/^#\/settings$/, () => viewSettings()],
-  [/^#\/trash$/, () => viewTrash()],
-  [/^#\/(expressions|verbs|tenses)$/, (m) => viewSoon(m[1])],
+// ───────── навигация ─────────
+const TABS = [['#/', 'today', 'Сегодня'], ['#/map', 'map', 'Схема'], ['#/dict', 'dict', 'Словарь'], ['#/progress', 'chart', 'Прогресс']];
+const ROUTES = [
+  [/^#\/$/, home, 0], [/^#\/map$/, map, 1], [/^#\/rule\/(.+)$/, rule, 1], [/^#\/dict$/, dict, 2], [/^#\/deck\/(.+)$/, deck, 2], [/^#\/verb\/(.+)$/, verbView, 2],
+  [/^#\/progress$/, progress, 3], [/^#\/exam$/, examSetup, 3], [/^#\/exam\/(.+)$/, examView, 3], [/^#\/settings$/, settingsView, 3], [/^#\/trash$/, trash, 3], [/^#\/run$/, run, -1],
 ];
-
-function section(hash) {
-  if (hash.startsWith('#/settings') || hash.startsWith('#/trash')) return 'settings';
-  const m = hash.match(/^#\/(expressions|verbs|tenses)/);
-  return m ? m[1] : 'words';
-}
-
-function translateNav() {
-  document.querySelectorAll('.nav a[data-sec] span').forEach((sp) => {
-    sp.dataset.ru = sp.dataset.ru || sp.textContent;
-    sp.textContent = t(sp.dataset.ru);
-  });
-}
-
-async function render() {
-  const hash = location.hash || '#/';
-  document.body.classList.toggle('studying', hash.startsWith('#/study') || hash.startsWith('#/exam/run'));
-  translateNav();
-  const sec = section(hash);
-  document.querySelectorAll('.nav a[data-sec]').forEach((a) => a.classList.toggle('active', a.dataset.sec === sec));
-  for (const [re, fn] of routes) {
+function render(keep = false) {
+  const hash = here();
+  for (const [re, fn, tab] of ROUTES) {
     const m = hash.match(re);
-    if (m) {
-      try {
-        const view = await fn(m);
-        main.replaceChildren(view);
-      } catch (e) {
-        console.error(e);
-        main.replaceChildren(h('div', { class: 'page' }, h('p', {}, t('Ошибка: {e}', { e: e.message }))));
-      }
-      main.focus({ preventScroll: true });
-      window.scrollTo(0, 0);
-      return;
-    }
+    if (!m) continue;
+    document.body.classList.toggle('busy', tab === -1);
+    nav.replaceChildren(h('div', { class: 'brand' }, 'Mam French'), ...TABS.map(([href, ic, label], i) => h('a', { href, onclick: () => { job = null; }, class: i === tab ? 'on' : '', 'aria-current': i === tab ? 'page' : null }, icon(ic), t(label))));
+    const y = window.scrollY;
+    main.replaceChildren(...[fn(m[1])].flat().filter(Boolean));
+    window.scrollTo(0, keep === true ? y : 0);
+    if (tab !== -1 && !job) lastHash = hash;
+    if (tab === -1) main.querySelector('.answer')?.focus();
+    return;
   }
-  location.hash = '#/';
+  go('#/');
 }
-window.addEventListener('hashchange', render);
-const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
-
-// ---------------- форматирование ----------------
-function fmtInterval(ms) {
-  const MIN = 60000, DAY = 86400000;
-  if (ms < 60 * MIN) return Math.max(1, Math.round(ms / MIN)) + ' ' + t('мин');
-  if (ms < DAY) return Math.round(ms / (60 * MIN)) + ' ' + t('ч');
-  const d = Math.round(ms / DAY);
-  if (d < 31) return d + ' ' + t('дн');
-  if (d < 365) return Math.round(d / 30) + ' ' + t('мес');
-  return (d / 365).toFixed(1) + ' ' + t('г');
+const go = (hash) => { if (globalThis.PREVIEW) { path = decodeURIComponent(hash); render(); } else if (decodeURIComponent(location.hash) === hash) render(); else location.hash = hash; };
+if (globalThis.PREVIEW) document.addEventListener('click', (e) => { const a = e.target.closest?.('a[href^="#/"]'); if (a) { e.preventDefault(); go(a.getAttribute('href')); } });
+const backLink = (href, label) => h('a', { class: 'back', href }, icon('back'), label);
+const li = (attrs, ...kids) => h(attrs.href ? 'a' : 'button', { ...attrs, class: 'li ' + (attrs.class || '') }, ...kids);
+const bar = (p) => h('div', { class: 'bar' }, h('i', { style: { width: p + '%' } }));
+function seg(options, value, onPick) {
+  return h('div', { class: 'seg', role: 'radiogroup' }, options.map(([v, label]) => h('button', { class: v === value ? 'on' : '', role: 'radio', 'aria-checked': String(v === value), onclick: () => onPick(v) }, label)));
 }
-function ago(ts) {
-  if (!ts) return t('ещё не было');
-  const m = Math.round((Date.now() - ts) / 60000);
-  if (m < 1) return t('только что');
-  if (m < 60) return t('{n} мин назад', { n: m });
-  const hh = Math.round(m / 60);
-  if (hh < 24) return t('{n} ч назад', { n: hh });
-  return new Date(ts).toLocaleDateString(getLang());
+const nameOf = (key) => (key[0] === 'n' ? node(key.slice(2))?.t : db.get('decks', key.slice(2))?.name) || '';
+const frIf = (key) => (key[0] === 'n' && /^[A-Za-zÀ-ÿ]/.test(nameOf(key)) ? 'fr' : null);
+const title = (n) => h('span', {}, mixed(n.t));
+
+function start(queue, opts = {}) {
+  if (!queue.length) return toast(t('Для этого режима нет подходящих слов'));
+  job = { queue, from: lastHash, ...opts };
+  go('#/run');
 }
-const words = (n) => count(n, WORDS[0], WORDS[1]);
-const cards = (n) => count(n, CARDS[0], CARDS[1]);
-
-// ---------------- индикатор синхронизации ----------------
-function syncBadge() {
-  const el = h('a', { class: 'sync-badge', href: '#/settings', title: t('Синхронизация') });
-  const off = sync.onStatus((st) => {
-    if (!el.isConnected && el.dataset.mounted) { off(); return; }
-    el.dataset.mounted = '1';
-    const map = {
-      off: ['', t('синхронизация выкл.')],
-      idle: ['', t('синхронизация')],
-      syncing: ['busy', t('синхронизирую…')],
-      ok: ['ok', t('синхр. {t}', { t: ago(st.lastSync) })],
-      offline: ['warn', t('нет сети')],
-      error: ['bad', t('ошибка синхронизации')],
-    }[st.status] || ['', ''];
-    el.className = 'sync-badge ' + map[0];
-    el.replaceChildren(h('i'), map[1]);
-  });
-  return el;
-}
-
-// ---------------- Слова: плитки колод ----------------
-const ALL = '__all', NONE = '__none';
-function currentGroup() { try { return localStorage.getItem('group') || ALL; } catch { return ALL; } }
-function setCurrentGroup(g) { try { localStorage.setItem('group', g); } catch { /* ignore */ } }
-
-async function viewHome() {
-  const s = await store.settings();
-  const decks = await store.decks();
-  const groups = await store.groups();
-  await store.ensureContextCards(null);
-  const total = await store.deckStats(null, s);
-  const newLeft = Math.max(0, s.newPerDay - (await store.newIntroducedToday()));
-  const todo = total.due + Math.min(total.fresh, newLeft);
-  const page = h('div', { class: 'page' },
-    h('div', { class: 'head' },
-      h('div', { style: { flex: 1, minWidth: 0 } },
-        h('h1', {}, t('Слова')),
-        h('div', { class: 'muted small row', style: { gap: '10px', marginTop: '4px' } },
-          `${words(total.words)} · ${count(decks.length, ['колода', 'колоды', 'колод'], ['paquet', 'paquets'])}`, syncBadge())),
-      h('button', { class: 'btn ghost icon-btn', title: t('Импорт'), 'aria-label': t('Импорт'), onclick: () => importFlow() }, icon(ICONS.upload)),
-    ),
-  );
-
-  if (!decks.length) {
-    page.append(h('div', { class: 'card empty' },
-      h('div', { class: 'big' }, 'Bonjour !'),
-      h('p', {}, t('Создай первую колоду или импортируй слова из Anki / Quizlet.')),
-      h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '14px' } },
-        h('button', { class: 'btn primary', onclick: () => newDeck() }, icon(ICONS.plus), t('Новая колода')),
-        h('button', { class: 'btn', onclick: () => importFlow() }, icon(ICONS.upload), t('Импорт')))));
-    return page;
-  }
-
-  // Три главные кнопки: Сегодня / Экзамен / История.
-  page.append(h('div', { class: 'actions-top' },
-    h('button', { class: 'today', disabled: !todo, onclick: () => go('#/study/all') },
-      h('span', { class: 'today-title' }, t('Сегодня')),
-      todo ? h('span', { class: 'today-count' }, todo) : null,
-      h('span', { class: 'today-play' }, icon(todo ? ICONS.play : ICONS.check))),
-    h('button', { class: 'today alt', onclick: () => go('#/exam') },
-      h('span', { class: 'today-title' }, t('Экзамен')),
-      h('span', { class: 'today-play' }, icon(ICONS.exam))),
-    h('button', { class: 'today alt', onclick: () => go('#/history') },
-      h('span', { class: 'today-title' }, t('История')),
-      h('span', { class: 'today-play' }, icon(ICONS.chart)))));
-
-  // Полоса групп (агрегатор колод).
-  let cur = currentGroup();
-  if (cur !== ALL && cur !== NONE && !groups.some((g) => g.id === cur)) cur = ALL;
-  const ungrouped = decks.filter((d) => !d.groupId || !groups.some((g) => g.id === d.groupId));
-  const chip = (id, label, n) => h('button', {
-    class: 'gchip' + (cur === id ? ' on' : ''),
-    onclick: async () => {
-      if (cur === id && id !== ALL && id !== NONE) return manageGroup(groups.find((g) => g.id === id));
-      setCurrentGroup(id); render();
+function run() {
+  if (!job) { setTimeout(() => go('#/')); return null; }
+  const j = job;
+  return runner({
+    queue: j.queue, exam: j.exam, exit: () => { job = null; go(j.from); },
+    onDone: async (log) => {
+      if (j.exam) { job = null; const e = await saveExam(log, j.exam); return go('#/exam/' + e.id); }
+      finish(log, j);
     },
-  }, label, h('span', { class: 'gcount' }, n));
-  page.append(h('div', { class: 'gstrip', role: 'tablist', 'aria-label': t('Группы') },
-    chip(ALL, t('Все'), decks.length),
-    groups.map((g) => chip(g.id, g.name, decks.filter((d) => d.groupId === g.id).length)),
-    groups.length && ungrouped.length ? chip(NONE, t('Без группы'), ungrouped.length) : null,
-    h('button', { class: 'gchip add', 'aria-label': t('Новая группа'), title: t('Новая группа'), onclick: newGroup }, icon(ICONS.plus), groups.length ? null : t('Группа'))));
-
-  const shown = cur === ALL ? decks : cur === NONE ? ungrouped : decks.filter((d) => d.groupId === cur);
-  const grid = h('div', { class: 'tiles' });
-  for (const d of shown) {
-    const st = await store.deckStats(d.id, s);
-    const learned = st.cards ? Math.round((100 * (st.cards - st.fresh)) / st.cards) : 0;
-    const status = st.due ? [st.due, t('к повтору'), 'due'] : st.fresh ? [st.fresh, t('новых'), 'new'] : [st.words, words(st.words).replace(/^\d+ /, ''), ''];
-    grid.append(h('button', { class: 'tile', onclick: () => go('#/deck/' + d.id) },
-      h('span', { class: 'tile-name' }, d.name),
-      h('span', { class: 'tile-bar' }, h('i', { style: { width: learned + '%' } })),
-      h('span', { class: 'tile-meta ' + status[2] }, h('b', {}, status[0]), ' ', status[1])));
-  }
-  grid.append(h('button', { class: 'tile tile-add', onclick: () => newDeck(cur !== ALL && cur !== NONE ? cur : null) }, icon(ICONS.plus), t('Колода')));
-  page.append(grid);
-  return page;
+  });
+}
+function finish(log, j) {
+  job = null;
+  const first = [...new Map([...log].reverse().map((x) => [x.id, x])).values()];
+  const ok = first.filter((x) => x.ok).length, bad = first.filter((x) => !x.ok);
+  main.replaceChildren(h('div', { class: 'run' },
+    h('div', { class: 'run-mid', style: { paddingTop: '12vh' } },
+      h('div', { class: 'end-n num' }, `${ok} / ${first.length}`), h('p', { class: 'muted' }, t('верно')),
+      bad.length ? [h('h2', {}, t('Ошибки')), h('div', { class: 'list' }, bad.map((x) => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { lang: 'fr' }, x.expected), h('div', { class: 'small muted' }, x.answer || '—')))))] : h('p', { style: { marginTop: '16px' } }, t('Без ошибок'))),
+    h('div', { class: 'run-bot' },
+      h('button', { class: 'btn ghost', onclick: () => { job = null; go(j.from); } }, t('Готово')),
+      j.again ? h('button', { class: 'btn primary', onclick: () => { job = null; const q = j.again(); if (q.length) { job = { ...j, queue: q }; render(); } else go(j.from); } }, t('Продолжить')) : null)));
 }
 
-async function newGroup() {
-  const name = await promptDialog(t('Новая группа'), '', t('Например: A1, A2, Еда, Работа…'));
-  if (!name) return;
-  const g = await store.createGroup(name);
-  setCurrentGroup(g.id);
-  toast(t('Группа создана. Колоду в неё можно перенести через меню ⋯ колоды.'), 4000);
-  render();
+// ───────── Сегодня ─────────
+function home() {
+  const begun = db.all('nodes').some((n) => n.started || n.known) || db.all('reviews').length;
+  if (!begun) return onboarding();
+  const { due, fresh } = E.plan(), n = due.length + fresh.length, next = E.nextNode(), w = E.weak().find((x) => x.pct < 80);
+  return h('div', {},
+    n ? [
+      h('div', { class: 'today-n' }, n),
+      h('div', { class: 'today-split' }, h('span', {}, t('Повторить'), ' ', h('b', {}, due.length)), h('span', {}, t('Новое'), ' ', h('b', {}, fresh.length))),
+      h('button', { class: 'btn primary wide', onclick: () => start(E.todayQueue(), { again: E.todayQueue }) }, t('Начать')),
+    ] : h('h1', {}, t('На сегодня всё')),
+    next ? h('section', { class: 'next' }, h('h2', {}, t('Следующее правило')), h('div', { class: 'list' }, li({ href: '#/rule/' + next.id }, h('div', { class: 'grow' }, title(next), h('div', { class: 'small muted' }, mixed(next.from))), h('span', { class: 'lv' }, next.lv), icon('chev')))) : null,
+    w ? h('section', {}, h('h2', {}, t('Слабое место')), h('div', { class: 'list' }, li({ onclick: () => trainKey(w.key) }, h('div', { class: 'grow' }, h('span', { lang: frIf(w.key) }, nameOf(w.key)), h('div', { class: 'small muted' }, t('верно {n} %', { n: w.pct }))), icon('chev')))) : null);
 }
-
-async function manageGroup(g) {
-  const r = await modal(g.name, h('p', { class: 'muted small', style: { marginTop: 0 } }, t('Колоды при удалении группы не удаляются.')), [
-    { label: t('Удалить'), kind: 'ghost danger', value: 'delete' },
-    { label: t('Переименовать'), kind: 'primary', value: 'rename' },
-  ]);
-  if (r === 'rename') {
-    const n = await promptDialog(t('Переименовать'), g.name);
-    if (n) { await store.renameGroup(g.id, n); render(); }
-  } else if (r === 'delete') {
-    await store.deleteGroup(g.id);
-    setCurrentGroup(ALL);
+function onboarding() {
+  const pick = async (lv) => {
+    for (const n of NODES) if (n.lv <= lv) await E.setNode(n.id, { known: true });
+    const first = E.nextNode();
+    if (first) await E.setNode(first.id, { started: true });
+    await db.put('decks', { ...db.get('decks', 'b-kitchen'), active: true });
     render();
-  }
-}
-
-async function chooseGroup(deck) {
-  const groups = await store.groups();
-  const nameInp = h('input', { type: 'text', placeholder: t('или новая: A1, A2…') });
-  const opts = [{ id: '', name: t('Без группы') }, ...groups].map((g) => h('label', { class: 'row radio' },
-    h('input', { type: 'radio', name: 'grp', value: g.id, checked: (deck.groupId || '') === g.id }), g.name));
-  const r = await modal(t('Группа колоды'), h('div', {}, h('div', { class: 'radios' }, opts), h('label', { class: 'field', style: { marginTop: '12px' } }, nameInp)), [
-    { label: t('Отмена'), kind: 'ghost', value: null },
-    { label: t('Сохранить'), kind: 'primary', onClick: async () => {
-      if (nameInp.value.trim()) return (await store.createGroup(nameInp.value)).id;
-      return opts.map((l) => l.querySelector('input')).find((i) => i.checked)?.value ?? '';
-    } },
-  ]);
-  if (r === null || r === undefined) return;
-  await store.setDeckGroup(deck.id, r);
-  render();
-}
-
-async function newDeck(groupId = null) {
-  const name = await promptDialog(t('Новая колода'), '', t('Например: Еда, Глаголы 1 группы…'));
-  if (!name) return;
-  const d = await store.createDeck(name, groupId);
-  go('#/deck/' + d.id);
-}
-
-// ---------------- Колода: 4 режима ----------------
-const MODE_ICONS = {
-  words: '<path d="M4 6h16M4 12h16M4 18h10"/>',
-  translate: '<path d="M4 7h9M8.5 4v3M6 7c.5 3 3 6 6 7M11 7c-.6 3.4-3 6-6 7"/><path d="m13 20 4-9 4 9M14.5 17h5"/>',
-  context: '<path d="M3 12h4M17 12h4"/><rect x="9" y="9" width="6" height="6" rx="1.5"/><path d="M3 7h18M3 17h18" opacity=".35"/>',
-  image: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5"/>',
-};
-
-async function viewDeck(id) {
-  const deck = await db.get('decks', id);
-  if (!deck) { go('#/'); return h('div'); }
-  await store.ensureContextCards(id);
-  const s = await store.settings();
-  const all = await store.deckStats(id, s);
-  const tr = await store.deckStats(id, s, 'translate');
-  const cx = await store.deckStats(id, s, 'context');
-
-  const modeMeta = (st, emptyLabel) => {
-    if (!st.cards) return h('span', { class: 'tile-meta' }, emptyLabel);
-    if (st.due) return h('span', { class: 'tile-meta due' }, h('b', {}, st.due), ' ', t('к повтору'));
-    if (st.fresh) return h('span', { class: 'tile-meta new' }, h('b', {}, st.fresh), ' ', t('новых'));
-    return h('span', { class: 'tile-meta' }, t('всё повторено'));
   };
-  const tile = (key, title, sub, meta, onclick, disabled = false) => h('button', { class: 'tile mode' + (disabled ? ' off' : ''), onclick },
-    h('span', { class: 'mode-ic' }, icon(MODE_ICONS[key])),
-    h('span', { class: 'tile-name' }, title),
-    h('span', { class: 'mode-sub' }, sub),
-    meta);
-
-  const menu = async () => {
-    const r = await modal(deck.name, h('div'), [
-      { label: t('Переименовать'), value: 'rename' },
-      { label: t('Группа'), value: 'group' },
-      { label: t('Импорт в колоду'), value: 'import' },
-      { label: t('Удалить колоду'), kind: 'danger', value: 'delete' },
-    ]);
-    if (r === 'rename') {
-      const n = await promptDialog(t('Переименовать'), deck.name);
-      if (n) { await store.renameDeck(id, n); render(); }
-    } else if (r === 'group') chooseGroup(deck);
-    else if (r === 'import') importFlow(id);
-    else if (r === 'delete') {
-      if (await confirmDialog(t('Удалить колоду?'), t('«{name}» ({n}) переместится в корзину. Восстановить можно в Настройки → Корзина.', { name: deck.name, n: words(all.words) }), t('В корзину'), true)) {
-        await store.trashDeck(id);
-        toast(t('Колода в корзине'));
-        go('#/');
-      }
-    }
-  };
-
-  return h('div', { class: 'page' },
-    h('div', { class: 'head' },
-      h('div', { style: { flex: 1, minWidth: 0 } },
-        h('a', { class: 'back', href: '#/' }, icon(ICONS.back), t('Колоды')),
-        h('h1', {}, deck.name),
-        h('div', { class: 'muted small', style: { marginTop: '6px' } }, `${words(all.words)} · ${all.mature} ${t('выучено')}`)),
-      h('button', { class: 'btn ghost icon-btn', onclick: menu, title: t('Ещё'), 'aria-label': t('Ещё') }, icon(ICONS.more))),
-    h('div', { class: 'tiles modes' },
-      tile('words', t('Словарь'), t('все слова, правка и добавление'),
-        h('span', { class: 'tile-meta' }, h('b', {}, all.words), ' ', words(all.words).replace(/^\d+ /, '')),
-        () => go(`#/deck/${id}/words`)),
-      tile('translate', t('Перевод'), t('пишешь слово целиком'), modeMeta(tr, '—'),
-        () => (tr.cards ? go(`#/study/${id}/translate`) : go(`#/deck/${id}/words`))),
-      tile('context', t('Контекст'), t('вставь слово в предложение'), modeMeta(cx, t('нет примеров')),
-        () => (cx.cards ? go(`#/study/${id}/context`) : toast(t('Контекст строится из примеров: слово в примере заменяется пропуском. Добавь пример к слову в «Словаре».'), 5000))),
-      tile('image', t('Образы'), t('угадай по картинке'), h('span', { class: 'tile-meta' }, t('скоро')),
-        () => toast(t('Режим «Образы» появится, когда у слов будут картинки. Сейчас в разработке.'), 4000), true)));
+  return h('div', {}, h('h1', {}, t('Что ты уже знаешь?')), h('p', { class: 'muted', style: { margin: '8px 0 20px' } }, t('Отмечу это на схеме, чтобы не начинать с нуля.')),
+    h('div', { class: 'list' }, [['', 'Начинаю с нуля'], ['A1', 'Знаю A1'], ['A2', 'Знаю A1 и A2']].map(([lv, label]) => li({ onclick: () => pick(lv) }, h('span', { class: 'grow' }, t(label)), icon('chev')))));
+}
+async function trainKey(key) {
+  const id = key.slice(2);
+  if (key[0] === 'n') { await E.setNode(id, { started: true }); const q = () => E.focusQueue(E.nodeItems(id)); start(q(), { again: q }); } else trainDeck(id);
 }
 
-// ---------------- Словарь колоды ----------------
-async function viewWords(id) {
-  const deck = await db.get('decks', id);
-  if (!deck) { go('#/'); return h('div'); }
-  const list0 = await store.words(id);
-  const cardsAll = await db.byIndex('cards', 'deckId', id);
-  const status = new Map();
-  for (const c of cardsAll) {
-    if (c.mode !== 'translate') continue;
-    const prev = status.get(c.wordId);
-    const lvl = c.state === 'new' ? 0 : c.state === 'learning' ? 1 : c.stability >= 21 ? 3 : 2;
-    status.set(c.wordId, prev == null ? lvl : Math.min(prev, lvl));
-  }
-  const DOT = ['', 'learning', 'review', 'mature'];
-  const DOT_T = [t('новое'), t('учится'), t('повторяется'), t('выучено')];
+// ───────── Схема ─────────
+function map() {
+  const sec = mem.sec || 'v', rows = [];
+  const kids = (id) => NODES.filter((n) => n.sec === sec && (n.up || null) === id);
+  const walk = (n, rails, last, depth) => {
+    rows.push({ n, rails: depth ? [...rails, last ? 'l' : 't'] : [] });
+    const ks = kids(n.id);
+    ks.forEach((k, i) => walk(k, depth ? [...rails, last ? '' : 'v'] : [], i === ks.length - 1, depth + 1));
+  };
+  kids(null).forEach((n) => walk(n, [], true, 0));
+  return h('div', {}, h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, t('Схема')), h('p', { class: 'muted', style: { marginTop: '4px' } }, t('Каждое правило выведено из того, что над ним.')))),
+    seg(Object.entries(SECTIONS).map(([k, v]) => [k, t(v)]), sec, (v) => { mem.sec = v; render(); }),
+    h('div', { class: 'list map', style: { marginTop: '12px' } }, rows.map(({ n, rails }) => {
+      const p = E.nodeProgress(n.id);
+      return li({ href: '#/rule/' + n.id }, h('span', { class: 'rails' }, rails.map((r) => h('span', { class: 'rail ' + r }))),
+        h('span', { class: 'knot' + (kids(n.id).length ? ' par' : '') }, h('span', { class: 'dot' + (p >= 100 ? ' full' : ''), style: `--p:${p}`, role: 'img', 'aria-label': p + '%' })),
+        h('div', { class: 'grow' }, title(n), h('div', { class: 'small muted' }, mixed(n.from))), h('span', { class: 'lv' }, n.lv));
+    })));
+}
 
-  const search = h('input', { type: 'search', placeholder: t('Поиск по колоде…') });
-  const list = h('div', { class: 'card words' });
+// ───────── Правило: зачем → как → примеры → тренировка ─────────
+function rule(id) {
+  const n = node(id);
+  if (!n) return go('#/map');
+  mem.sec = n.sec;
+  const st = E.nodeState(id), ups = [n.up, ...(n.also || [])].filter(Boolean), kids = children(id);
+  const [sayRu, sayFr] = n.say.split('|');
+  const link = (x) => li({ href: '#/rule/' + x }, h('span', { class: 'grow' }, title(node(x))), icon('chev'));
+  const train = () => trainKey('n:' + id);
+  const isFr = (s) => /^[*\-]*[A-Za-zÀ-ÿœ]/.test(s);
+  const cell = (tag, c) => h(tag, { lang: isFr(c) ? 'fr' : null }, isFr(c) ? rich(c) : mixed(c));
+  return h('article', {},
+    job ? h('button', { class: 'btn primary wide', style: { marginBottom: '20px' }, onclick: () => go('#/run') }, t('Вернуться к тренировке')) : null,
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, backLink('#/map', t('Схема')), h('h1', {}, mixed(n.t)), h('div', { class: 'muted' }, n.lv))),
+    h('p', { class: 'lead' }, mixed(n.why)),
+    h('div', { class: 'say' }, rich(sayFr, 'fr'), h('span', { class: 'muted' }, sayRu)),
+    h('h2', {}, t('Как образуется')),
+    h('ol', { class: 'steps' + (n.how.length === 1 ? ' one' : '') }, n.how.map((s) => h('li', {}, h('span', {}, mixed(s))))),
+    n.table ? h('div', { class: 'tw' }, h('table', {}, h('tr', {}, n.table[0].map((c) => cell('th', c))), n.table.slice(1).map((r) => h('tr', {}, r.map((c) => cell('td', c)))))) : null,
+    n.tense ? deriver(n.tense, n.verbs) : null,
+    n.gov ? h('p', { style: { marginTop: '12px' } }, h('a', { class: 'btn', href: '#/dict', onclick: () => { mem.dict = 'gov'; } }, t('Управление'))) : null,
+    h('h2', {}, t('Примеры')), n.ex.map((e) => { const [f, r] = e.split('|'); return exView(f, r); }),
+    n.not ? [h('h2', {}, t('Где ошибаются')), h('ul', { class: 'notes' }, n.not.map((s) => h('li', {}, mixed(s))))] : null,
+    h('div', { class: 'row wrap', style: { margin: '28px 0 0' } }, h('button', { class: 'btn primary', style: { flex: '1 1 220px', minHeight: '52px' }, onclick: train }, t('Тренировать')),
+      h('button', { class: 'btn ghost', 'aria-pressed': String(!!st.known), onclick: async () => { await E.setNode(id, { known: !st.known }); render(true); } }, st.known ? [icon('check'), t('Отмечено как известное')] : t('Уже знаю'))),
+    h('div', { class: 'links' },
+      ups.length ? h('section', {}, h('h2', {}, t('Опирается на')), h('div', { class: 'list' }, ups.map(link))) : null,
+      kids.length ? h('section', {}, h('h2', {}, t('Открывает')), h('div', { class: 'list' }, kids.map((k) => link(k.id)))) : null));
+}
+const exView = (fr, ru) => h('div', { class: 'ex' }, h('div', { class: 'grow' }, rich(fr, 'fr'), h('span', { class: 'small muted' }, ru)), canSpeak() ? h('button', { class: 'ib', 'aria-label': t('Послушать'), onclick: () => speak(fr.replaceAll('*', '')) }, icon('sound')) : null);
+
+/** Интерактивный вывод: глагол × лицо → откуда взялась форма. */
+function deriver(tense, verbs) {
+  const ps = tense === 'impv' ? [1, 3, 4] : [0, 1, 2, 3, 4, 5];
+  let v = verbs.includes('finir') ? 'finir' : verbs[0], p = ps[0];
+  const box = h('div', { class: 'derive' });
   const draw = () => {
-    const q = search.value.trim().toLowerCase();
-    const shown = list0.filter((w) => !q || (w.fr + ' ' + w.ru).toLowerCase().includes(q));
-    list.replaceChildren(...shown.map((w) => h('div', { class: 'word', onclick: () => editWord(id, w) },
-      h('div', { class: 'fr', lang: 'fr' }, w.fr),
-      h('div', { class: 'ru', lang: 'ru' }, w.ru),
-      h('span', { class: 'dot ' + DOT[status.get(w.id) ?? 0], title: DOT_T[status.get(w.id) ?? 0] }),
-      w.example ? h('div', { class: 'ex', lang: 'fr' }, w.example) : null)));
-    if (!shown.length) list.append(h('div', { class: 'empty' }, list0.length ? t('Ничего не найдено') : t('Пока пусто — добавь первое слово')));
+    const x = box.querySelector('.chips')?.scrollLeft || 0, f = conj(v, tense, p);
+    box.replaceChildren(
+      h('div', { class: 'chips' }, verbs.map((y) => h('button', { class: 'chip' + (y === v ? ' on' : ''), lang: 'fr', onclick: () => { v = y; draw(); } }, y))),
+      h('div', { class: 'persons', style: { gridTemplateColumns: `repeat(${ps.length}, 1fr)` } }, ps.map((q) => h('button', { class: q === p ? 'on' : '', onclick: () => { p = q; draw(); } }, PERSONS[q]))),
+      stepsView(derive(v, tense, p), !!f.segs.aux),
+      h('div', { class: 'form' }, segs(f.segs, tense === 'impv' ? '' : subject(p, f.text, tense))));
+    box.querySelector('.chips').scrollLeft = x;
   };
-  search.addEventListener('input', draw);
   draw();
-
-  return h('div', { class: 'page' },
-    h('div', { class: 'head' },
-      h('div', { style: { flex: 1, minWidth: 0 } },
-        h('a', { class: 'back', href: '#/deck/' + id }, icon(ICONS.back), deck.name),
-        h('h1', {}, t('Словарь')),
-        h('div', { class: 'muted small', style: { marginTop: '6px' } }, words(list0.length)))),
-    h('div', { class: 'row', style: { marginBottom: '16px' } },
-      h('button', { class: 'btn primary', onclick: () => editWord(id) }, icon(ICONS.plus), t('Новое слово')),
-      h('div', { style: { flex: '1 1 200px' } }, search)),
-    list);
+  return h('section', {}, h('h2', {}, t('Вывести форму')), box);
 }
 
-async function editWord(deckId, word = null) {
-  const fr = h('input', { type: 'text', lang: 'fr', value: word?.fr || '', placeholder: 'la maison', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
-  const ru = h('input', { type: 'text', lang: 'ru', value: word?.ru || '', placeholder: 'дом', autocomplete: 'off' });
-  const ex = h('textarea', { lang: 'fr', placeholder: t('Пример: J\'habite dans une petite maison.'), rows: 2 }, word?.example || '');
-  const notes = h('textarea', { placeholder: t('Заметки: род, исключения, ассоциации…'), rows: 2 }, word?.notes || '');
-  const body = h('div', {},
-    h('label', { class: 'field' }, h('span', {}, t('Французский (с артиклем для существительных)')), fr, accentBar(fr)),
-    h('label', { class: 'field' }, h('span', {}, t('Русский (варианты через запятую)')), ru),
-    h('label', { class: 'field' }, h('span', {}, t('Пример')), ex),
-    h('label', { class: 'field' }, h('span', {}, t('Заметки')), notes),
-    h('p', { class: 'muted small' }, t('Подсказка: необязательную часть пиши в скобках — «à côté (de)», варианты во французском — через «;».'), ' ', t('Пример со словом даёт карточку «Контекст».')));
+// ───────── Словарь ─────────
+function dict() {
+  const tab = mem.dict || 'decks', body = h('div');
+  const q = h('input', { type: 'search', value: mem.q || '', placeholder: t('Слово, перевод или форма глагола'), 'aria-label': t('Слово, перевод или форма глагола') });
+  const draw = () => { mem.q = q.value.trim(); body.replaceChildren(...[mem.q ? search(mem.q) : [seg([['decks', t('Колоды')], ['verbs', t('Глаголы')], ['gov', t('Управление')]], tab, (v) => { mem.dict = v; render(); }), { decks: deckTiles, verbs: verbList, gov: govList }[tab]()]].flat(3).filter(Boolean)); };
+  q.addEventListener('input', draw);
+  draw();
+  return h('div', {}, h('div', { class: 'head' }, h('h1', { class: 'grow' }, t('Словарь'))), h('div', { class: 'search' }, icon('search'), q), body);
+}
+const plainTxt = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/œ/g, 'oe').replace(/’/g, "'");
+function search(q) {
+  const k = plainTxt(q);
+  const forms = lookup(q.replace(/^(je |j'|tu |il |elle |on |nous |vous |ils |elles )/i, ''));
+  const vs = VERBS.filter((v) => plainTxt(v.inf).includes(k) || plainTxt(v.ru).includes(k)).slice(0, 8);
+  const ws = E.allWords().filter((w) => plainTxt(w.fr).includes(k) || plainTxt(w.ru).includes(k)).slice(0, 40);
+  const rs = NODES.filter((n) => plainTxt(n.t).includes(k)).slice(0, 6);
+  if (!forms.length && !vs.length && !ws.length && !rs.length) return h('p', { class: 'muted' }, t('Ничего не найдено'));
+  return h('div', { class: 'list' },
+    forms.map((f) => li({ href: '#/verb/' + f.inf }, h('div', { class: 'grow' }, h('span', { lang: 'fr' }, q), h('div', { class: 'small muted' }, mixed(`${f.inf}: ${TENSES[f.tense].toLowerCase()}, ${f.persons.join(' / ')}`))), icon('chev'))),
+    rs.map((n) => li({ href: '#/rule/' + n.id }, h('span', { class: 'grow' }, title(n)), h('span', { class: 'small muted' }, t('Правило')), icon('chev'))),
+    vs.map((v) => li({ href: '#/verb/' + v.inf }, h('div', { class: 'grow' }, h('span', { lang: 'fr' }, v.inf), h('div', { class: 'small muted' }, v.ru)), icon('chev'))),
+    ws.map((w) => li({ onclick: () => editWord(w.deckId, w) }, h('div', { class: 'grow' }, h('span', { lang: 'fr' }, w.fr), h('div', { class: 'small muted' }, w.ru)), h('span', { class: 'small muted' }, db.get('decks', w.deckId).name))));
+}
+function deckTiles() {
+  const ds = E.decks(), levels = [...new Set(ds.map((d) => d.level).filter(Boolean))].sort();
+  if (!levels.includes(mem.level)) mem.level = '';
+  return [levels.length > 1 ? h('div', { class: 'chips', style: { marginTop: '14px' } }, ['', ...levels].map((l) => h('button', { class: 'chip' + (mem.level === l ? ' on' : ''), onclick: () => { mem.level = l; render(true); } }, l || t('Все')))) : null,
+    h('div', { class: 'tiles' }, ds.filter((d) => !mem.level || d.level === mem.level).map((d) => h('button', { class: 'tile', onclick: () => go('#/deck/' + d.id) }, h('b', {}, d.name), bar(E.deckProgress(d.id)), h('span', { class: 'small muted' }, E.words(d.id).length, d.active ? h('span', { style: { color: 'var(--blue)', float: 'right' } }, t('Сегодня')) : null))),
+      h('button', { class: 'tile add', onclick: () => editDeck() }, icon('plus'), t('Колода')))];
+}
+const verbList = () => h('div', { class: 'list', style: { marginTop: '14px' } }, VERBS.map((v) => li({ href: '#/verb/' + v.inf }, h('div', { class: 'grow' }, h('span', { lang: 'fr' }, v.inf), h('span', { class: 'muted' }, '  ' + v.ru)), h('span', { class: 'small muted', lang: 'fr' }, participle(v)))));
+function govList() {
+  const f = mem.gov ?? 'à';
+  return [h('div', { class: 'chips', style: { marginTop: '14px' } }, [['à', 'à'], ['de', 'de'], ['', t('без предлога')]].map(([v, l]) => h('button', { class: 'chip' + (f === v ? ' on' : ''), onclick: () => { mem.gov = v; render(true); } }, l)), h('span', { class: 'grow' }), h('button', { class: 'chip', onclick: () => trainKey('n:gov') }, t('Тренировать'))),
+    h('div', { class: 'list', style: { marginTop: '14px' } }, GOV.filter((g) => g.prep === f).map((g) => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('span', { lang: 'fr' }, g.v, ' ', h('b', { class: 'hl' }, g.prep)), h('span', { class: 'muted' }, '  ' + g.ru), h('div', { class: 'small muted', lang: 'fr' }, g.ex.replace(/\[0\] /, '').replace(/[[\]]/g, ''))))))];
+}
+
+function verbView(inf) {
+  const v = verb(inf);
+  if (!v) return go('#/dict');
+  const rules = { pres: v.refl ? 'refl' : v.type === 'er' ? 'pres-er' : v.type.length === 2 ? 'pres-ir' : 'pres-irr', imp: 'imp', pc: v.aux === 'être' ? 'pc-etre' : 'pc', fut: 'fut', cond: 'cond', subj: 'subj' };
+  const gov = GOV.filter((g) => g.v.replace(/ (qqn|qqch|à qqn)$/, '').replace(/ \(.*\)$/, '') === inf);
+  const items = Object.entries(rules).map(([tense, nd]) => ({ id: `f:${tense}:${inf}`, make: () => E.formItem(tense, inf, nd) }));
+  return h('div', {},
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, backLink('#/dict', t('Словарь')), h('h1', { lang: 'fr' }, inf), h('div', { class: 'muted' }, v.ru)), canSpeak() ? h('button', { class: 'ib', 'aria-label': t('Послушать'), onclick: () => speak(inf) }, icon('sound')) : null),
+    h('div', { class: 'legend' }, h('span', {}, mixed('participe passé '), h('b', { lang: 'fr' }, participle(v))), h('span', {}, h('span', { class: 'aux', lang: 'fr' }, v.aux)), gov.map((g) => h('span', { lang: 'fr' }, g.v, ' ', h('b', { class: 'hl' }, g.prep || '∅')))),
+    h('button', { class: 'btn primary', onclick: () => { const q = () => E.focusQueue(items, 6); start(q(), { again: q }); } }, t('Тренировать')),
+    h('div', { class: 'tenses' }, Object.entries(rules).map(([tense, nd]) => h('section', {}, h('h3', {}, h('a', { href: '#/rule/' + nd }, TENSES[tense], icon('chev'))), PERSONS.map((_, p) => { const f = conj(inf, tense, p); return h('p', {}, segs(f.segs, subject(p, f.text, tense))); })))));
+}
+
+function deck(id) {
+  const d = db.get('decks', id);
+  if (!d || d.trashedAt) return go('#/dict');
+  const ws = E.words(id), pics = ws.some((w) => w.img), list = h('div', { class: 'list' });
+  const q = h('input', { type: 'search', placeholder: t('Найти в колоде'), 'aria-label': t('Найти в колоде') });
+  const draw = () => {
+    const k = plainTxt(q.value.trim()), show = ws.filter((w) => plainTxt(w.fr + ' ' + w.ru).includes(k));
+    list.replaceChildren(...show.map((w) => li({ onclick: () => editWord(id, w) }, pics ? h('span', { class: 'pic' }, w.img) : null, h('div', { class: 'grow' }, h('div', { lang: 'fr' }, w.fr), h('div', { class: 'small muted' }, w.ru)), h('span', { class: 'lvl', role: 'img', 'aria-label': `${E.wordLevel(w)} / ${E.stages(w).length}` }, E.stages(w).map((_, i) => h('i', { class: i < E.wordLevel(w) ? 'on' : '' }))))));
+    if (!show.length) list.append(h('p', { class: 'muted', style: { padding: '16px 0' } }, ws.length ? t('Ничего не найдено') : t('Пока пусто. Добавь первое слово.')));
+  };
+  q.addEventListener('input', draw);
+  draw();
+  const mode = (m, label) => h('button', { class: 'btn', disabled: !E.deckItems(id, m).length, onclick: () => trainDeck(id, m) }, t(label));
+  return h('div', {},
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, backLink('#/dict', t('Словарь')), h('h1', {}, d.name), h('div', { class: 'muted' }, d.level)), h('button', { class: 'ib', style: { marginTop: '24px' }, 'aria-label': t('Ещё'), onclick: () => deckMenu(d) }, icon('more'))),
+    h('label', { class: 'switch' }, h('span', { class: 'grow' }, t('Учить каждый день')), h('input', { type: 'checkbox', checked: !!d.active, onchange: (e) => db.put('decks', { ...d, active: e.target.checked }) })),
+    h('div', { class: 'modes' }, mode('word', 'Перевод'), mode('ctx', 'Контекст'), mode('image', 'Образы'), canSpeak() ? mode('audio', 'На слух') : null),
+    h('div', { class: 'row', style: { marginBottom: '12px' } }, h('div', { class: 'grow' }, q), h('button', { class: 'btn', onclick: () => editWord(id) }, icon('plus'), t('Слово'))), list);
+}
+function trainDeck(id, mode = null) {
+  const q = () => E.focusQueue(E.deckItems(id, mode).filter((x) => mode || E.stages(x.w).indexOf(x.st) <= E.wordLevel(x.w)));
+  start(q(), { again: q });
+}
+async function deckMenu(d) {
+  const r = await modal(d.name, h('div'), [{ label: t('Удалить'), kind: 'ghost danger', value: 'del' }, { label: t('Импорт'), value: 'imp' }, { label: t('Изменить'), kind: 'primary', value: 'edit' }]);
+  if (r === 'edit') editDeck(d);
+  if (r === 'imp') importFlow(d.id);
+  if (r === 'del') { await db.put('decks', { ...d, trashedAt: Date.now() }); toast(t('В корзине')); go('#/dict'); }
+}
+async function editDeck(d = null) {
+  const name = h('input', { type: 'text', value: d?.name || '' }), level = h('input', { type: 'text', value: d?.level ?? mem.level ?? '' });
+  const id = await modal(d ? t('Изменить') : t('Новая колода'), h('div', {}, h('label', { class: 'field' }, h('span', {}, t('Название')), name), h('label', { class: 'field' }, h('span', {}, t('Группа (A1, A2, работа…)')), level)), [
+    { label: t('Отмена'), kind: 'ghost', value: null },
+    { label: t('Сохранить'), kind: 'primary', onClick: async () => { if (!name.value.trim()) return false; const x = { ...(d || { id: db.uid(), createdAt: Date.now(), kind: 'words', active: true }), name: name.value.trim(), level: level.value.trim() }; await db.put('decks', x); return x.id; } }]);
+  if (id) go('#/deck/' + id);
+}
+async function editWord(deckId, w = null) {
+  const inp = (v, lang) => h('input', { type: 'text', value: v || '', lang, autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+  const fr = inp(w?.fr, 'fr'), ru = inp(w?.ru, 'ru'), ex = inp(w?.example, 'fr'), note = inp(w?.notes), img = inp(w?.img);
+  let g = w?.g || '';
+  const gBox = h('div');
+  const drawG = () => gBox.replaceChildren(...(/^l['’]/i.test(fr.value.trim()) ? [h('div', { class: 'field' }, h('span', {}, t('Род')), seg([['m', t('мужской')], ['f', t('женский')]], g, (v) => { g = v; drawG(); }))] : []));
+  fr.addEventListener('input', drawG); drawG();
+  const f = (label, el, extra) => h('label', { class: 'field' }, h('span', {}, t(label)), el, extra);
   const save = async () => {
-    try {
-      if (!fr.value.trim() || !ru.value.trim()) throw new Error(t('Нужны и французский, и русский'));
-      await store.saveWord(deckId, { fr: fr.value, ru: ru.value, example: ex.value, notes: notes.value }, word?.id);
-      return true;
-    } catch (e) { toast(e.message); return false; }
+    if (!fr.value.trim() || !ru.value.trim()) { toast(t('Нужны французский и русский')); return false; }
+    await db.put('words', { ...(w || { id: db.uid(), deckId, createdAt: Date.now() }), fr: fr.value.trim(), ru: ru.value.trim(), example: ex.value.trim(), notes: note.value.trim(), img: img.value.trim(), g });
+    return true;
   };
-  const buttons = [];
-  if (word) buttons.push({ label: t('Удалить'), kind: 'ghost danger', onClick: async () => { await store.trashWord(word.id); toast(t('Слово в корзине')); return 'deleted'; } });
-  buttons.push({ label: t('Отмена'), kind: 'ghost', value: null });
-  if (!word) buttons.push({ label: t('Ещё одно'), onClick: async () => {
-    if (!(await save())) return false;
-    toast(t('Добавлено: {w}', { w: fr.value }));
-    fr.value = ''; ru.value = ''; ex.value = ''; notes.value = '';
-    fr.focus();
-    render();
-    return false;
-  } });
-  buttons.push({ label: t('Сохранить'), kind: 'primary', onClick: async () => ((await save()) ? 'saved' : false) });
-  [fr, ru].forEach((i) => i.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); body.closest('.modal').querySelector('.btn.primary').click(); }
-  }));
-  const r = await modal(word ? t('Редактировать') : t('Новое слово'), body, buttons);
-  if (r) render();
+  const r = await modal(w ? t('Изменить') : t('Новое слово'), h('div', {}, f('Французский, существительные с артиклем', fr, accentBar(fr)), gBox, f('Русский, варианты через запятую', ru), f('Пример, в котором есть это слово', ex), f('Заметка', note), f('Картинка (эмодзи)', img)), [
+    w ? { label: t('Удалить'), kind: 'ghost danger', onClick: async () => { await db.put('words', { ...w, trashedAt: Date.now() }); toast(t('В корзине')); return 'x'; } } : { label: t('Сохранить и ещё'), onClick: async () => ((await save()) ? 'more' : false) },
+    { label: t('Сохранить'), kind: 'primary', onClick: save }]);
+  if (r) render(true);
+  if (r === 'more') editWord(deckId);
 }
 
-// ---------------- Тренировка (СУ: перевод и контекст) ----------------
-async function viewStudy(deckId, mode = null, extraNew = 0) {
-  const deck = deckId ? await db.get('decks', deckId) : null;
-  const { queue, words: wordMap, settings } = await store.buildQueue(deckId, { extraNew, mode });
-  const deckNames = new Map((await store.decks()).map((d) => [d.id, d.name]));
-  const backHref = deckId ? '#/deck/' + deckId : '#/';
-  const totalAtStart = queue.length;
-  const session = { done: 0, correct: 0, errors: {}, again: 0 };
-
-  const bar = h('i', { style: { width: '0%' } });
-  const counter = h('span', { class: 'count' });
-  const stage = h('div', { class: 'stage' });
-  const root = h('div', { class: 'study' },
-    h('div', { class: 'study-top' },
-      h('a', { class: 'btn ghost icon-btn', href: backHref, title: t('Выйти'), 'aria-label': t('Выйти') }, icon(ICONS.close)),
-      h('div', { class: 'progress' }, bar),
-      counter),
-    stage);
-
-  const updateBar = () => {
-    const left = queue.length;
-    bar.style.width = (totalAtStart ? (100 * session.done) / (session.done + left) : 100) + '%';
-    counter.textContent = `${session.done} / ${session.done + left}`;
-  };
-
-  const finish = () => {
-    updateBar();
-    const acc = session.done ? Math.round((100 * session.correct) / session.done) : 0;
-    const errs = Object.entries(session.errors).sort((a, b) => b[1] - a[1]);
-    stage.replaceChildren(h('div', { class: 'done' },
-      h('div', { style: { fontSize: '44px' } }, session.done ? '✨' : '☕'),
-      h('div', { class: 'big' }, session.done ? t('Сессия завершена') : t('Сейчас нечего повторять')),
-      h('p', { class: 'muted' }, session.done ? (deck ? deck.name : t('Все колоды')) : t('Новые карточки на сегодня закончились, а повторения ещё не подошли.')),
-      session.done ? h('div', { class: 'stats-grid' },
-        h('div', { class: 'card' }, h('div', { class: 'n' }, session.done), h('div', { class: 'muted small' }, t('ответов'))),
-        h('div', { class: 'card' }, h('div', { class: 'n' }, acc + '%'), h('div', { class: 'muted small' }, t('точность'))),
-        h('div', { class: 'card' }, h('div', { class: 'n' }, session.again), h('div', { class: 'muted small' }, t('ошибок')))) : null,
-      errs.length ? h('div', { class: 'errs', style: { justifyContent: 'center' } },
-        errs.map(([k, n]) => h('span', { class: 'chip' }, t(ERROR_LABELS[k] || k), h('b', {}, n)))) : null,
-      h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '24px' } },
-        h('a', { class: 'btn', href: backHref }, t('Готово')),
-        h('button', { class: 'btn primary', onclick: async () => main.replaceChildren(await viewStudy(deckId, mode, 10)) }, t('+10 новых')))));
-  };
-
-  const showCard = () => {
-    updateBar();
-    const card = queue[0];
-    if (!card) return finish();
-    const word = wordMap.get(card.wordId);
-    const cloze = card.mode === 'context' && word ? makeCloze(word.fr, word.example) : null;
-    if (!word || (card.mode === 'context' && !cloze)) { queue.shift(); return showCard(); }
-
-    // Что спрашиваем и что ждём в ответ.
-    let peeked = false;
-    let askLang, ansLang, expected, dirLabel, promptEl, notesEl = null;
-    if (card.mode === 'context') {
-      askLang = 'fr'; ansLang = 'fr'; expected = cloze.answer; dirLabel = t('Контекст');
-      promptEl = h('div', { class: 'prompt cloze', lang: 'fr' }, cloze.before, h('span', { class: 'gap' }, '\u2002'.repeat(Math.max(4, Math.min(12, cloze.answer.length)))), cloze.after);
-      // Без подсказки: французское слово не показываем. По кнопке — только русский перевод (оценка снижается).
-      const hintBtn = h('button', { class: 'hint-btn', type: 'button', onclick: () => {
-        peeked = true;
-        hintBtn.replaceWith(h('div', { class: 'prompt-notes hint-shown', lang: 'ru' }, word.ru));
-        input.focus();
-      } }, icon(ICONS.eye), t('Подсказка'));
-      notesEl = hintBtn;
-    } else {
-      const dir = store.DIRECTIONS[card.dir];
-      askLang = dir.ask; ansLang = dir.answer; expected = word[dir.answer]; dirLabel = dir.label;
-      promptEl = h('div', { class: 'prompt', lang: askLang }, word[askLang]);
-      // Заметки — только при вопросе с русского (во FR→RU они бы выдали ответ).
-      if (askLang === 'ru' && word.notes) notesEl = h('div', { class: 'prompt-notes' }, word.notes);
-    }
-    const isFr = ansLang === 'fr';
-
-    let checked = false;
-    const input = answerInput({ lang: ansLang, placeholder: isFr ? t('Écris en français…') : t('Напиши по-русски…'), onEnter: () => (checked ? next() : doCheck()) });
-    const result = h('div');
-    const btnCheck = h('button', { class: 'btn primary big', onclick: () => doCheck() }, t('Проверить'), h('span', { class: 'kbd' }, 'Enter'));
-    const btnSkip = h('button', { class: 'btn ghost', onclick: () => doCheck(true) }, t('Не знаю'));
-    const actions = h('div', { class: 'actions' }, btnSkip, btnCheck);
-
-    const q = h('div', { class: 'card q' },
-      h('div', { class: 'dir' },
-        h('span', { class: 'tag deck' }, deckNames.get(card.deckId) || ''),
-        h('span', { class: 'tag' }, dirLabel),
-        card.state === 'new' ? h('span', { class: 'tag new' }, t('новое')) : null),
-      promptEl, notesEl,
-      h('div', { class: 'answer-row' }, input, isFr ? accentBar(input) : null),
-      result,
-      actions);
-    stage.replaceChildren(q);
-    setTimeout(() => input.focus(), 40);
-
-
-    let grade = 1, res = null;
-    function doCheck(giveUp = false) {
-      if (checked) return;
-      if (!giveUp && !input.value.trim()) { input.classList.add('shake'); setTimeout(() => input.classList.remove('shake'), 300); return; }
-      checked = true;
-      q.querySelector('.hint-btn')?.remove();
-      res = giveUp ? { verdict: 'wrong', target: expected, ops: [], errors: ['wrong'] } : check(input.value, expected, ansLang);
-      grade = gradeFor(res.verdict, { peeked });
-      input.readOnly = true;
-      const cls = res.verdict === 'correct' ? 'ok' : res.verdict === 'accent' ? 'warn' : 'bad';
-      input.classList.add(cls);
-      const VERD = {
-        correct: [ICONS.check, t('Верно')],
-        accent: [ICONS.warn, t('Почти: ошибка в диакритике')],
-        typo: [ICONS.x, t('Опечатка')],
-        wrong: [ICONS.x, giveUp ? t('Правильный ответ') : t('Неверно')],
-      }[res.verdict];
-      if (res.verdict === 'typo' && res.errors.includes('article')) VERD[1] = t('Не тот артикль');
-      const prev = store.preview(card, Date.now(), settings.retention);
-      const nextIn = h('span', { class: 'next-in' }, t('снова через {t}', { t: fmtInterval(prev[grade]) }));
-      const full = card.mode === 'context'
-        ? h('div', { class: 'full' },
-          h('div', { lang: 'fr' }, cloze.before, h('b', { class: 'filled' }, cloze.answer), cloze.after),
-          h('div', { class: 'ex' }, h('span', { lang: 'fr' }, word.fr), ' — ', h('span', { lang: 'ru' }, word.ru), word.notes ? ' · ' + word.notes : ''))
-        : h('div', { class: 'full' },
-          h('div', { lang: ansLang }, h('b', {}, expected)),
-          word.example ? h('div', { class: 'ex', lang: 'fr' }, word.example) : null,
-          askLang === 'fr' && word.notes ? h('div', { class: 'ex' }, word.notes) : null);
-      const errs = res.errors.filter((e) => e !== 'wrong');
-      result.replaceChildren(h('div', { class: 'result ' + cls },
-        h('div', { class: 'verdict' }, icon(VERD[0]), VERD[1], nextIn),
-        res.verdict !== 'correct' && !giveUp && res.ops.length ? renderDiff(res.ops) : null,
-        full,
-        errs.length ? h('div', { class: 'errs' }, errs.map((e) => h('span', { class: 'chip' }, t(ERROR_LABELS[e])))) : null));
-
-      const btnNext = h('button', { class: 'btn primary big', onclick: () => next() }, t('Дальше'), h('span', { class: 'kbd' }, 'Enter'));
-      const extra = [];
-      if (res.verdict === 'correct') {
-        extra.push(h('button', { class: 'btn ghost', onclick: () => { grade = 4; next(); } }, t('Легко · {t}', { t: fmtInterval(prev[4]) })));
-      } else if (!giveUp) {
-        // Ручное исправление (например, синоним, которого нет в карточке).
-        extra.push(h('button', { class: 'btn ghost', onclick: () => { grade = 3; res.errors = []; res.verdict = 'override'; next(); } }, t('Засчитать')));
-      }
-      actions.replaceChildren(...extra, btnNext);
-      input.focus();
-    }
-
-    let moving = false;
-    async function next() {
-      if (moving) return;
-      moving = true;
-      const updated = await store.recordReview(card, grade, { answer: input.value, verdict: res.verdict, errors: res.errors, peeked });
-      session.done++;
-      if (grade >= 2) session.correct++;
-      else session.again++;
-      for (const e of res.errors || []) session.errors[e] = (session.errors[e] || 0) + 1;
-      queue.shift();
-      if (updated.state === 'learning') {
-        const pos = Math.min(queue.length, grade === 1 ? 3 : 6);
-        queue.splice(pos, 0, updated);
-      }
-      showCard();
-    }
-  };
-
-  showCard();
-  return root;
+// ───────── Прогресс и экзамен ─────────
+function progress() {
+  const w = E.weak().slice(0, 6), errs = E.errorCounts(), ex = E.exams();
+  return h('div', {},
+    h('div', { class: 'head' }, h('h1', { class: 'grow' }, t('Прогресс')), h('a', { class: 'ib', href: '#/settings', 'aria-label': t('Настройки') }, icon('gear'))),
+    h('a', { class: 'btn primary wide', href: '#/exam' }, t('Экзамен')),
+    ex.length ? [h('h2', {}, t('История')), h('div', { class: 'trend' }, ex.slice(0, 12).reverse().map((e) => h('a', { href: '#/exam/' + e.id, 'aria-label': new Date(e.ts).toLocaleDateString(getLang()) + ' ' + e.score + '%' }, e.score, h('i', { style: { height: e.score * 0.75 + '%' } }))))] : null,
+    h('h2', {}, t('Слабые места')),
+    w.length ? w.map((x) => h('a', { class: 'br', href: x.key[0] === 'n' ? '#/rule/' + x.key.slice(2) : '#/deck/' + x.key.slice(2) }, h('span', { class: 'ell', lang: frIf(x.key) }, nameOf(x.key)), bar(x.pct), h('span', { class: 'num small' }, x.pct + '%'))) : h('p', { class: 'muted' }, t('Появятся после первых тренировок.')),
+    errs.length ? [h('h2', {}, t('Типы ошибок за 30 дней')), errs.slice(0, 6).map(([k, n]) => h('div', { class: 'br' }, h('span', {}, E.ERRORS[k] || k), bar((100 * n) / errs[0][1]), h('span', { class: 'num small' }, n)))] : null);
 }
-
-function renderDiff(ops) {
-  const mine = h('div', {}, h('span', { class: 'lab' }, t('Ты написал')));
-  const right = h('div', {}, h('span', { class: 'lab' }, t('Правильно')));
-  for (const o of ops) {
-    if (o.t === 'eq') { mine.append(o.a); right.append(o.b); }
-    else if (o.t === 'acc') { mine.append(h('mark', { class: 'm-acc' }, o.a)); right.append(h('mark', { class: 'm-acc' }, o.b)); }
-    else if (o.t === 'sub') { mine.append(h('mark', { class: 'm-sub' }, o.a)); right.append(h('mark', { class: 'm-miss' }, o.b)); }
-    else if (o.t === 'extra') { mine.append(h('mark', { class: 'm-extra' }, o.a)); }
-    else if (o.t === 'miss') { mine.append(h('span', { class: 'm-gap' }, '·')); right.append(h('mark', { class: 'm-miss' }, o.b)); }
-  }
-  return h('div', { class: 'diff' }, mine, right);
-}
-
-// ---------------- Экзамен ----------------
-let currentExam = null;
-
-function seg(options, value, onChange) {
-  const el = h('div', { class: 'seg', role: 'radiogroup' });
-  const draw = () => el.replaceChildren(...options.map(([v, label]) => h('button', {
-    class: value === v ? 'on' : '', role: 'radio', 'aria-checked': String(value === v),
-    onclick: () => { value = v; draw(); onChange(v); },
-  }, label)));
-  draw();
+function examSetup() {
+  const started = NODES.filter((n) => { const s = E.nodeState(n.id); return s.started || s.known; }), rules = started.length ? started : NODES.filter((n) => n.lv === 'A1');
+  const ds = E.decks().filter((d) => E.words(d.id).length);
+  const sel = mem.exam ||= new Set(ds.filter((d) => d.active).map((d) => 'd:' + d.id)), n = mem.examN || 3;
+  const btn = h('button', { class: 'btn primary', onclick: () => start(E.buildExam([...sel], n), { exam: [...sel] }) });
+  const upd = () => { const c = E.buildExam([...sel], n).length; btn.textContent = c ? t('Начать: {n}', { n: c }) : t('Выбери хотя бы один раздел'); btn.disabled = !c; };
+  const group = (name, rows) => {
+    const boxes = rows.map(([key, label]) => { const c = h('input', { type: 'checkbox', checked: sel.has(key), onchange: () => { c.checked ? sel.add(key) : sel.delete(key); sync2(); upd(); } }); return [key, c, h('label', { class: 'li' }, c, h('span', { class: 'grow', lang: frIf(key) }, label))]; });
+    const all = h('input', { type: 'checkbox', onchange: () => { boxes.forEach(([k, c]) => { c.checked = all.checked; all.checked ? sel.add(k) : sel.delete(k); }); upd(); } });
+    const sync2 = () => { all.checked = boxes.every(([, c]) => c.checked); };
+    sync2();
+    return rows.length ? h('section', {}, h('h2', {}, h('label', { class: 'row' }, all, name)), h('div', { class: 'list' }, boxes.map((b) => b[2]))) : null;
+  };
+  const levels = [...new Set(ds.map((d) => d.level || ''))].sort();
+  const el = h('div', {},
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, backLink('#/progress', t('Прогресс')), h('h1', {}, t('Экзамен')))),
+    h('div', { class: 'small muted', style: { marginBottom: '6px' } }, t('Заданий из каждого раздела')), seg([[2, '2'], [3, '3'], [5, '5'], [10, '10']], n, (v) => { mem.examN = v; render(true); }),
+    levels.map((l) => group([t('Колоды'), l].filter(Boolean).join(' '), ds.filter((d) => (d.level || '') === l).map((d) => ['d:' + d.id, d.name]))),
+    Object.entries(SECTIONS).map(([k, name]) => group(t(name), rules.filter((x) => x.sec === k).map((x) => ['n:' + x.id, x.t]))),
+    h('div', { style: { position: 'sticky', bottom: 'calc(var(--nav) + env(safe-area-inset-bottom))', background: 'var(--bg)', padding: '12px 0' } }, (btn.classList.add('wide'), btn)));
+  upd();
   return el;
 }
-
-async function viewExamSetup() {
-  const decks = await store.decks();
-  const groups = await store.groups();
-  const allWords = await store.liveWords();
-  const wc = new Map();
-  for (const w of allWords) wc.set(w.deckId, (wc.get(w.deckId) || 0) + 1);
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem('examSetup') || '{}'); } catch { /* ignore */ }
-  let perDeck = saved.perDeck ?? 5;
-  let dir = saved.dir ?? 'ru2fr';
-  const cur = currentGroup();
-  const preselect = (d) => (saved.decks ? saved.decks.includes(d.id) : cur === ALL || (cur === NONE ? !d.groupId : d.groupId === cur));
-
-  const boxes = new Map();
-  const summary = h('div', { class: 'muted small' });
-  const startBtn = h('button', { class: 'btn primary big', onclick: start }, icon(ICONS.play), t('Начать'));
-  const update = () => {
-    const ids = [...boxes].filter(([, cb]) => cb.checked).map(([id]) => id);
-    const n = ids.reduce((acc, id) => acc + (perDeck ? Math.min(perDeck, wc.get(id) || 0) : wc.get(id) || 0), 0);
-    summary.textContent = t('{q} из {d}', { q: count(n, ['вопрос', 'вопроса', 'вопросов'], ['question', 'questions']), d: count(ids.length, ['колоды', 'колод', 'колод'], ['paquet', 'paquets']) });
-    startBtn.disabled = !n;
-  };
-
-  const section = (title, list) => {
-    if (!list.length) return null;
-    const all = h('input', { type: 'checkbox' });
-    const items = list.map((d) => {
-      const cb = h('input', { type: 'checkbox', checked: preselect(d) && (wc.get(d.id) || 0) > 0, disabled: !(wc.get(d.id) || 0) });
-      boxes.set(d.id, cb);
-      cb.addEventListener('change', () => { syncAll(); update(); });
-      return h('label', { class: 'check-row' }, cb, h('span', { style: { flex: 1 } }, d.name), h('span', { class: 'muted small' }, wc.get(d.id) || 0));
-    });
-    const syncAll = () => { all.checked = items.every((l) => l.querySelector('input').checked || l.querySelector('input').disabled); };
-    all.addEventListener('change', () => { items.forEach((l) => { const c = l.querySelector('input'); if (!c.disabled) c.checked = all.checked; }); update(); });
-    syncAll();
-    return h('div', { class: 'card', style: { marginBottom: '12px' } },
-      h('label', { class: 'check-row head-row' }, all, h('b', {}, title)), items);
-  };
-  const grouped = groups.map((g) => section(g.name, decks.filter((d) => d.groupId === g.id)));
-  const rest = decks.filter((d) => !d.groupId || !groups.some((g) => g.id === d.groupId));
-
-  async function start() {
-    const ids = [...boxes].filter(([, cb]) => cb.checked).map(([id]) => id);
-    try { localStorage.setItem('examSetup', JSON.stringify({ perDeck, dir, decks: ids })); } catch { /* ignore */ }
-    const questions = await exam.buildExam(ids, perDeck, dir);
-    if (!questions.length) return;
-    currentExam = { id: db.uid(), ts: Date.now(), deckIds: ids, perDeck, dir, questions, items: [] };
-    go('#/exam/run');
-  }
-
-  const page = h('div', { class: 'page' },
-    h('div', { class: 'head' },
-      h('div', { style: { flex: 1 } },
-        h('a', { class: 'back', href: '#/' }, icon(ICONS.back), t('Слова')),
-        h('h1', {}, t('Экзамен')),
-        h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, t('Срез по выбранным колодам. Приложение берёт из каждой колоды несколько слов: сначала те, что давно не проверялись и где были ошибки, так что за несколько экзаменов пройдёшь всё. На интервальное повторение не влияет.')))),
-    h('div', { class: 'card', style: { padding: '14px 18px', marginBottom: '16px' } },
-      h('div', { class: 'row', style: { marginBottom: '12px' } }, h('span', { style: { flex: 1 } }, t('Слов из каждой колоды')),
-        seg([[5, '5'], [10, '10'], [20, '20'], [0, t('все')]], perDeck, (v) => { perDeck = v; update(); })),
-      h('div', { class: 'row' }, h('span', { style: { flex: 1 } }, t('Направление')),
-        seg([['ru2fr', 'RU→FR'], ['fr2ru', 'FR→RU'], ['mix', t('микс')]], dir, (v) => { dir = v; }))),
-    grouped,
-    section(groups.length ? t('Без группы') : t('Колоды'), rest),
-    h('div', { class: 'sticky-start' }, summary, startBtn));
-  update();
-  return page;
+function examView(id) {
+  const e = db.get('exams', id);
+  if (!e) return go('#/progress');
+  const by = new Map();
+  for (const x of e.items) { const y = by.get(x.key) || { n: 0, ok: 0 }; y.n++; if (x.ok) y.ok++; by.set(x.key, y); }
+  const bad = e.items.filter((x) => !x.ok);
+  return h('div', {},
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, backLink('#/progress', t('Прогресс')), h('div', { class: 'end-n num' }, e.score + '%'), h('div', { class: 'muted' }, `${e.correct} / ${e.total}, ${new Date(e.ts).toLocaleString(getLang(), { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}`))),
+    h('h2', { style: { marginTop: 0 } }, t('По разделам')), [...by].sort((a, b) => a[1].ok / a[1].n - b[1].ok / b[1].n).map(([k, y]) => h('a', { class: 'br', href: k[0] === 'n' ? '#/rule/' + k.slice(2) : '#/deck/' + k.slice(2) }, h('span', { class: 'ell', lang: frIf(k) }, nameOf(k)), bar((100 * y.ok) / y.n), h('span', { class: 'num small' }, `${y.ok}/${y.n}`))),
+    bad.length ? [h('h2', {}, t('Ошибки')), h('div', { class: 'list' }, bad.map((x) => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { class: 'small muted', lang: /[а-я]/i.test(x.prompt) ? null : 'fr' }, x.prompt), h('div', { lang: 'fr' }, x.expected)), h('span', { style: { color: 'var(--bad)' }, lang: 'fr' }, x.answer || '—')))),
+      h('button', { class: 'btn primary wide', style: { marginTop: '20px' }, onclick: async (ev) => { ev.target.disabled = true; await E.toReview(bad.map((x) => x.id)); for (const x of bad) if (x.key[0] === 'n') await E.setNode(x.key.slice(2), { started: true }); else await db.put('decks', { ...db.get('decks', x.key.slice(2)), active: true }); toast(t('Добавлено в план')); } }, t('Ошибки в план на сегодня'))] : h('p', { style: { marginTop: '20px' } }, t('Без ошибок')));
 }
 
-async function viewExamRun() {
-  const ex = currentExam;
-  if (!ex) { setTimeout(() => go('#/exam'), 0); return h('div'); }
-  const wordMap = new Map((await store.liveWords()).map((w) => [w.id, w]));
-  const deckNames = new Map((await store.decks()).map((d) => [d.id, d.name]));
-  const total = ex.questions.length;
-  const bar = h('i', { style: { width: '0%' } });
-  const counter = h('span', { class: 'count' });
-  const stage = h('div', { class: 'stage' });
-  const root = h('div', { class: 'study' },
-    h('div', { class: 'study-top' },
-      h('button', { class: 'btn ghost icon-btn', title: t('Выйти'), 'aria-label': t('Выйти'), onclick: async () => {
-        if (await confirmDialog(t('Прервать экзамен?'), t('Результат не сохранится.'), t('Прервать'))) { currentExam = null; go('#/'); }
-      } }, icon(ICONS.close)),
-      h('div', { class: 'progress' }, bar),
-      counter),
-    stage);
-
-  const show = () => {
-    const i = ex.items.length;
-    bar.style.width = (100 * i) / total + '%';
-    counter.textContent = `${i} / ${total}`;
-    if (i >= total) return finishExam();
-    const qd = ex.questions[i];
-    const word = wordMap.get(qd.wordId);
-    if (!word) { ex.questions.splice(i, 1); return show(); }
-    const d = store.DIRECTIONS[qd.dir];
-    const expected = word[d.answer];
-    const isFr = d.answer === 'fr';
-    let res = null, done = false, ok = false;
-    const input = answerInput({ lang: d.answer, placeholder: isFr ? t('Écris en français…') : t('Напиши по-русски…'), onEnter: () => (done ? next() : doCheck()) });
-    const result = h('div');
-    const actions = h('div', { class: 'actions' },
-      h('button', { class: 'btn ghost', onclick: () => doCheck(true) }, t('Не знаю')),
-      h('button', { class: 'btn primary big', onclick: () => doCheck() }, t('Проверить'), h('span', { class: 'kbd' }, 'Enter')));
-    stage.replaceChildren(h('div', { class: 'card q' },
-      h('div', { class: 'dir' }, h('span', { class: 'tag deck' }, deckNames.get(qd.deckId) || ''), h('span', { class: 'tag' }, d.label), h('span', { class: 'tag exam' }, t('Экзамен'))),
-      h('div', { class: 'prompt', lang: d.ask }, word[d.ask]),
-      h('div', { class: 'answer-row' }, input, isFr ? accentBar(input) : null),
-      result, actions));
-    setTimeout(() => input.focus(), 40);
-    function doCheck(giveUp = false) {
-      if (done) return;
-      if (!giveUp && !input.value.trim()) return;
-      done = true;
-      res = giveUp ? { verdict: 'wrong', ops: [], errors: ['wrong'] } : check(input.value, expected, d.answer);
-      ok = res.verdict === 'correct';
-      input.readOnly = true;
-      const cls = ok ? 'ok' : res.verdict === 'accent' ? 'warn' : 'bad';
-      input.classList.add(cls);
-      const label = ok ? t('Верно') : res.verdict === 'accent' ? t('Почти: ошибка в диакритике') : res.errors.includes('article') && res.verdict === 'typo' ? t('Не тот артикль') : giveUp ? t('Правильный ответ') : t('Неверно');
-      result.replaceChildren(h('div', { class: 'result ' + cls },
-        h('div', { class: 'verdict' }, icon(ok ? ICONS.check : ICONS.x), label),
-        !ok && !giveUp && res.ops.length ? renderDiff(res.ops) : null,
-        h('div', { class: 'full' }, h('div', { lang: d.answer }, h('b', {}, expected)))));
-      actions.replaceChildren(...[
-        ok ? null : h('button', { class: 'btn ghost', onclick: () => { ok = true; res.errors = []; next(); } }, t('Засчитать')),
-        h('button', { class: 'btn primary big', onclick: () => next() }, t('Дальше'), h('span', { class: 'kbd' }, 'Enter'))].filter(Boolean));
-      input.focus();
-    }
-    function next() {
-      ex.items.push({ wordId: qd.wordId, deckId: qd.deckId, dir: qd.dir, prompt: word[d.ask], expected, answer: input.value, ok, verdict: res.verdict, errors: res.errors || [] });
-      show();
-    }
-  };
-
-  async function finishExam() {
-    const okN = ex.items.filter((i) => i.ok).length;
-    ex.score = total ? Math.round((100 * okN) / total) : 0;
-    ex.total = total;
-    ex.correct = okN;
-    const toSave = { ...ex };
-    delete toSave.questions;
-    await exam.saveExam(toSave);
-    currentExam = null;
-    location.hash = '#/history/' + ex.id;
-  }
-
-  show();
-  return root;
-}
-
-function pctClass(p) { return p >= 85 ? 'good' : p >= 60 ? 'mid' : 'low'; }
-
-async function viewHistory() {
-  const list = await exam.history();
-  const decks = await store.decks();
-  const groups = await store.groups();
-  const deckName = new Map(decks.map((d) => [d.id, d.name]));
-  const deckGroup = new Map(decks.map((d) => [d.id, d.groupId]));
-  const page = h('div', { class: 'page' },
-    h('div', { class: 'head' }, h('div', { style: { flex: 1 } },
-      h('a', { class: 'back', href: '#/' }, icon(ICONS.back), t('Слова')),
-      h('h1', {}, t('История')))),
-  );
-  if (!list.length) {
-    page.append(h('div', { class: 'card empty' }, h('div', { class: 'big' }, t('Пока нет экзаменов')),
-      h('p', {}, t('Пройди первый срез — здесь появятся результаты и слабые темы.')),
-      h('a', { class: 'btn primary', href: '#/exam', style: { marginTop: '12px' } }, t('Экзамен'))));
-    return page;
-  }
-  const agg = exam.aggregate(list, { last: 10 });
-  // Динамика
-  const max = 100;
-  page.append(h('h2', {}, t('Динамика')),
-    h('div', { class: 'card spark' }, agg.trend.map((v) => h('div', { class: 'spark-col', title: v + '%' },
-      h('span', { class: 'spark-v' }, v), h('i', { class: pctClass(v), style: { height: Math.max(4, (v / max) * 100) + '%' } })))));
-  // Слабые колоды
-  page.append(h('h2', {}, t('Что повторять: колоды (последние 10 экзаменов)')),
-    h('div', { class: 'card bars' }, agg.decks.slice(0, 8).map((d) => h('a', { class: 'bar-row', href: '#/deck/' + d.deckId },
-      h('span', { class: 'bar-name' }, deckName.get(d.deckId) || '—'),
-      h('span', { class: 'bar-track' }, h('i', { class: pctClass(d.pct), style: { width: d.pct + '%' } })),
-      h('span', { class: 'bar-pct' }, d.pct + '%')))));
-  // Группы
-  if (groups.length) {
-    const byG = new Map();
-    for (const d of agg.decks) {
-      const g = deckGroup.get(d.deckId) || NONE;
-      const x = byG.get(g) || { asked: 0, ok: 0 };
-      x.asked += d.asked; x.ok += d.ok; byG.set(g, x);
-    }
-    const rows = [...byG].map(([g, x]) => ({ name: g === NONE ? t('Без группы') : groups.find((y) => y.id === g)?.name || '—', pct: Math.round((100 * x.ok) / x.asked) })).sort((a, b) => a.pct - b.pct);
-    page.append(h('h2', {}, t('По группам')), h('div', { class: 'card bars' }, rows.map((r) => h('div', { class: 'bar-row' },
-      h('span', { class: 'bar-name' }, r.name), h('span', { class: 'bar-track' }, h('i', { class: pctClass(r.pct), style: { width: r.pct + '%' } })), h('span', { class: 'bar-pct' }, r.pct + '%')))));
-  }
-  const errs = Object.entries(agg.errors).sort((a, b) => b[1] - a[1]);
-  if (errs.length) page.append(h('h2', {}, t('Типы ошибок')), h('div', { class: 'errs' }, errs.map(([k, n]) => h('span', { class: 'chip' }, t(ERROR_LABELS[k] || k), h('b', {}, n)))));
-  // Список экзаменов
-  page.append(h('h2', {}, t('Все экзамены')),
-    h('div', { class: 'card words' }, list.map((e) => h('a', { class: 'exam-row', href: '#/history/' + e.id },
-      h('span', { class: 'score ' + pctClass(e.score) }, e.score + '%'),
-      h('span', { style: { flex: 1, minWidth: 0 } },
-        h('div', {}, new Date(e.ts).toLocaleString(getLang(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })),
-        h('div', { class: 'muted small ellipsis' }, `${e.correct}/${e.total} · ` + (e.deckIds || []).map((id) => deckName.get(id) || '—').join(', '))),
-      icon(ICONS.chev)))));
-  return page;
-}
-
-async function viewExamDetail(id) {
-  const e = (await exam.history()).find((x) => x.id === id);
-  if (!e) { setTimeout(() => go('#/history'), 0); return h('div'); }
-  const deckName = new Map((await store.decks()).map((d) => [d.id, d.name]));
-  const per = exam.aggregate([e]).decks;
-  const wrong = e.items.filter((i) => !i.ok);
-  return h('div', { class: 'page' },
-    h('div', { class: 'head' }, h('div', { style: { flex: 1 } },
-      h('a', { class: 'back', href: '#/history' }, icon(ICONS.back), t('История')),
-      h('h1', {}, t('Экзамен')),
-      h('div', { class: 'muted small', style: { marginTop: '6px' } }, new Date(e.ts).toLocaleString(getLang())))),
-    h('div', { class: 'card exam-score' },
-      h('div', { class: 'big-score ' + pctClass(e.score) }, e.score + '%'),
-      h('div', { class: 'muted' }, t('{c} из {n} верно', { c: e.correct, n: e.total }))),
-    h('h2', {}, t('По колодам')),
-    h('div', { class: 'card bars' }, per.map((d) => h('a', { class: 'bar-row', href: '#/deck/' + d.deckId },
-      h('span', { class: 'bar-name' }, deckName.get(d.deckId) || '—'),
-      h('span', { class: 'bar-track' }, h('i', { class: pctClass(d.pct), style: { width: d.pct + '%' } })),
-      h('span', { class: 'bar-pct' }, `${d.ok}/${d.asked}`)))),
-    wrong.length ? h('div', {},
-      h('div', { class: 'row', style: { margin: '28px 0 10px' } },
-        h('h2', { style: { margin: 0, flex: 1 } }, t('Ошибки')),
-        h('button', { class: 'btn', onclick: async () => {
-          const n = await exam.sendToReview(wrong.map((i) => i.wordId));
-          toast(n ? t('Отправлено на повторение: {n}', { n }) : t('Эти слова ещё не начаты — они и так в новых'));
-        } }, t('На повторение'))),
-      h('div', { class: 'card words' }, wrong.map((i) => h('div', { class: 'word static' },
-        h('div', {}, h('div', { class: 'muted small' }, i.prompt), h('div', { class: 'fr' }, i.expected)),
-        h('div', { class: 'wrong-ans' }, i.answer || '—'))))) : h('p', { class: 'muted', style: { textAlign: 'center', marginTop: '24px' } }, t('Без ошибок. Bravo !')),
-    h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '24px' } },
-      h('a', { class: 'btn', href: '#/' }, t('Готово')),
-      h('a', { class: 'btn primary', href: '#/exam' }, t('Ещё экзамен'))));
-}
-
-// ---------------- Импорт / экспорт ----------------
-async function importFlow(targetDeckId = null) {
-  const area = h('textarea', { rows: 5, placeholder: 'parler\tговорить\nfinir\tзаканчивать' });
-  let fileText = null, fileName = '';
-  const fileLabel = h('span', { class: 'muted small' }, t('Файл не выбран'));
-  const body = h('div', {},
-    h('p', { class: 'muted small', style: { marginTop: 0 } },
-      t('Поддерживается: экспорт Anki («Notes in Plain Text», .txt), Quizlet (термин TAB определение), CSV, и бэкап этого приложения (.json). Сторона FR/RU определяется автоматически.')),
-    h('div', { class: 'row', style: { marginBottom: '12px' } },
-      h('button', { class: 'btn', onclick: async () => {
-        const f = await pickFile('.txt,.tsv,.csv,.json,text/plain,application/json');
-        if (!f) return;
-        fileText = await f.text(); fileName = f.name;
-        fileLabel.textContent = f.name;
-      } }, icon(ICONS.upload), t('Выбрать файл')), fileLabel),
-    h('label', { class: 'field' }, h('span', {}, t('или вставь текст')), area));
-  const r = await modal(t('Импорт'), body, [
-    { label: t('Отмена'), kind: 'ghost', value: null },
-    { label: t('Дальше'), kind: 'primary', onClick: () => {
-      const text = fileText ?? area.value;
-      if (!text.trim()) { toast(t('Выбери файл или вставь текст')); return false; }
-      try { return parseImport(text, fileName); } catch (e) { toast(t('Не удалось разобрать: {e}', { e: e.message })); return false; }
-    } },
-  ]);
-  if (!r) return;
-
-  if (r.kind === 'backup') {
-    const n = (r.data.words || []).filter((w) => !w.deleted).length;
-    if (!(await confirmDialog(t('Восстановить из бэкапа?'), t('В файле {n} слов. Данные объединятся с текущими: по каждой записи остаётся более свежая версия.', { n }), t('Объединить')))) return;
-    const st = await db.merge(r.data);
-    toast(t('Готово: обновлено {w} слов, {r} ответов', { w: st.words, r: st.reviews }));
-    return render();
-  }
-
-  const decks = await store.decks();
-  const targetDeck = targetDeckId ? decks.find((d) => d.id === targetDeckId) : null;
-  const total = r.decks.reduce((n, d) => n + d.words.length, 0);
-  if (!total) { toast(t('Не нашёл ни одной пары слов')); return; }
-  const preview = h('div', { class: 'card preview' }, h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
-    r.decks.flatMap((d) => d.words.slice(0, 6).map((w) => h('tr', {}, h('td', {}, h('b', {}, w.fr)), h('td', {}, w.ru), h('td', { class: 'muted' }, w.example))))));
-  const plan = r.decks.map((d) => {
-    const existing = targetDeck || decks.find((x) => x.name === d.name);
-    return h('li', {}, h('span', { style: { flex: 1 } }, existing ? t('→ «{n}»', { n: existing.name }) : t('+ новая колода «{n}»', { n: d.name }), d.group ? h('span', { class: 'chip', style: { marginLeft: '8px' } }, d.group) : null), h('span', { class: 'chip' }, words(d.words.length)));
-  });
-  const ok = await modal(t('Найдено {n} слов', { n: total }), h('div', {},
-    h('ul', { class: 'card list-plain', style: { marginBottom: '12px' } }, plan),
-    h('p', { class: 'muted small' }, t('Первые строки:')), preview,
-    r.skipped ? h('p', { class: 'muted small' }, t('Пропущено строк: {n}', { n: r.skipped })) : null), [
-    { label: t('Отмена'), kind: 'ghost', value: false },
-    { label: t('Импортировать'), kind: 'primary', value: true },
-  ]);
-  if (!ok) return;
-  let added = 0, lastDeck = null;
-  const groups = await store.groups();
-  for (const d of r.decks) {
-    // «#group:A1» в файле: найти или создать группу.
-    let groupId = null;
-    if (d.group) {
-      let g = groups.find((x) => x.name.toLowerCase() === d.group.toLowerCase());
-      if (!g) { g = await store.createGroup(d.group); groups.push(g); }
-      groupId = g.id;
-    }
-    let deck = targetDeck || decks.find((x) => x.name === d.name);
-    if (!deck) { deck = await store.createDeck(d.name, groupId); decks.push(deck); }
-    else if (groupId && !deck.groupId) await store.setDeckGroup(deck.id, groupId);
-    added += await store.addWords(deck.id, d.words);
-    lastDeck = deck;
-  }
-  toast(t('Добавлено {n} слов', { n: added }) + (added < total ? t(' (дубликатов пропущено: {n})', { n: total - added }) : ''));
-  if (r.decks.length === 1 && lastDeck) go('#/deck/' + lastDeck.id); else render();
-}
-
-async function exportBackup() {
-  const data = await db.dump();
-  const d = new Date().toISOString().slice(0, 10);
-  download(`mam-french-backup-${d}.json`, JSON.stringify(data));
-  await db.setMeta('lastBackup', Date.now());
-  toast(t('Бэкап сохранён'));
-}
-
-// ---------------- Настройки ----------------
-async function viewSettings() {
-  const s = await store.settings();
-  const stats = await store.errorStats(30);
-  const lastBackup = await db.getMeta('lastBackup', 0);
-  const trashCount = (await store.trash()).length;
-  const newPerDay = h('input', { type: 'number', min: 0, max: 500, value: s.newPerDay, style: { width: '110px' } });
-  const dirs = Object.entries(store.DIRECTIONS).map(([k, v]) => {
-    const cb = h('input', { type: 'checkbox', checked: s.directions.includes(k) });
-    cb.dataset.dir = k;
-    return h('label', { class: 'row', style: { gap: '8px', cursor: 'pointer' } }, cb, v.label);
-  });
-  const save = async () => {
-    const directions = dirs.map((l) => l.querySelector('input')).filter((c) => c.checked).map((c) => c.dataset.dir);
-    if (!directions.length) { toast(t('Нужно хотя бы одно направление')); return; }
-    await store.saveSettings({ ...s, newPerDay: Math.max(0, parseInt(newPerDay.value, 10) || 0), directions });
-    toast(t('Сохранено'));
-  };
-  newPerDay.addEventListener('change', save);
-  dirs.forEach((l) => l.querySelector('input').addEventListener('change', save));
-
-  const langSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': t('Язык интерфейса') },
-    Object.entries(LANGS).map(([k, label]) => h('button', {
-      class: getLang() === k ? 'on' : '', role: 'radio', 'aria-checked': String(getLang() === k),
-      onclick: () => { if (getLang() !== k) { setLang(k); render(); } },
-    }, label)));
-
-  const byErr = Object.entries(stats.by).filter(([k]) => k !== 'wrong').sort((a, b) => b[1] - a[1]);
-
-  return h('div', { class: 'page' },
-    h('div', { class: 'head' }, h('h1', {}, t('Настройки'))),
-    h('div', { class: 'card', style: { padding: '14px 18px' } },
-      h('div', { class: 'row' }, h('span', { style: { flex: 1 } }, t('Язык интерфейса')), langSeg)),
-    h('h2', {}, t('Тренировка')),
-    h('div', { class: 'card', style: { padding: '18px' } },
-      h('div', { class: 'row', style: { marginBottom: '14px' } }, h('span', { style: { flex: 1 } }, t('Новых карточек в день')), newPerDay),
-      h('div', { class: 'row', style: { gap: '18px' } }, h('span', { style: { flex: 1 } }, t('Направления перевода')), dirs)),
-    h('h2', {}, t('Статистика за 30 дней')),
-    h('div', { class: 'card', style: { padding: '18px' } },
-      h('div', { class: 'row' },
-        h('span', { class: 'chip' }, h('b', {}, stats.total), t('ответов')),
-        h('span', { class: 'chip' }, h('b', {}, stats.total ? Math.round((100 * stats.correct) / stats.total) + '%' : '—'), t('точность'))),
-      byErr.length ? h('div', { style: { marginTop: '12px' } }, h('div', { class: 'muted small' }, t('Мои слабые места:')),
-        h('div', { class: 'errs' }, byErr.map(([k, n]) => h('span', { class: 'chip' }, t(ERROR_LABELS[k] || k), h('b', {}, n))))) : null),
-    h('h2', {}, t('Синхронизация')),
-    await syncSection(),
+// ───────── Настройки ─────────
+function settingsView() {
+  const s = E.settings(), set = (patch) => { db.setMeta('settings', { ...s, ...patch }); render(true); };
+  const line = (label, el) => h('div', { class: 'li' }, h('span', { class: 'grow' }, label), h('div', {}, el));
+  const n = db.all('decks').filter((d) => d.trashedAt).length + db.all('words').filter((w) => w.trashedAt).length;
+  return h('div', {},
+    h('div', { class: 'head' }, h('div', { class: 'grow' }, backLink('#/progress', t('Прогресс')), h('h1', {}, t('Настройки')))),
+    h('div', { class: 'list' },
+      line(t('Язык интерфейса'), seg([['ru', 'RU'], ['fr', 'FR']], getLang(), (v) => { setLang(v); render(true); })),
+      line(t('Нового в день'), seg([[6, '6'], [12, '12'], [20, '20'], [40, '40']], s.newPerDay, (v) => set({ newPerDay: v }))),
+      line(t('Заданий за раз'), seg([[10, '10'], [20, '20'], [40, '40']], s.batch, (v) => set({ batch: v }))),
+      li({ href: '#/trash' }, h('span', { class: 'grow' }, t('Корзина')), h('span', { class: 'muted' }, n || ''), icon('chev'))),
+    globalThis.PREVIEW ? null : [h('h2', {}, t('Синхронизация')), syncBox()],
     h('h2', {}, t('Данные')),
-    h('div', { class: 'card', style: { padding: '18px' } },
-      h('div', { class: 'row' },
-        h('button', { class: 'btn', onclick: exportBackup }, icon(ICONS.download), t('Экспорт бэкапа (.json)')),
-        h('button', { class: 'btn', onclick: () => importFlow() }, icon(ICONS.upload), t('Импорт'))),
-      h('p', { class: 'muted small', style: { marginBottom: 0 } },
-        t('Данные хранятся на этом устройстве. Последний бэкап: {t}.', { t: lastBackup ? new Date(lastBackup).toLocaleString(getLang()) : t('ещё не делался') }))),
-    h('a', { class: 'card link-row', href: '#/trash', style: { marginTop: '12px' } },
-      icon(ICONS.trash), h('span', { style: { flex: 1 } }, t('Корзина')),
-      trashCount ? h('span', { class: 'chip' }, trashCount) : null, icon(ICONS.chev)),
-    h('h2', {}, t('Опасная зона')),
-    h('div', { class: 'card', style: { padding: '18px' } },
-      h('button', { class: 'btn danger', onclick: async () => {
-        if (await confirmDialog(t('Стереть все данные на этом устройстве?'), t('Слова, колоды и прогресс будут удалены. Сначала сделай экспорт бэкапа.'), t('Стереть'), true)) {
-          await db.wipe(); toast(t('Данные стёрты')); go('#/');
-        }
-      } }, t('Стереть всё'))),
-    h('p', { class: 'muted small', style: { textAlign: 'center', marginTop: '28px' } }, 'Mam French v' + VERSION));
+    h('div', { class: 'row wrap' }, globalThis.PREVIEW ? null : h('button', { class: 'btn', onclick: () => download(`mam-french-next-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(db.dump())) }, icon('download'), t('Экспорт')), h('button', { class: 'btn', onclick: () => importFlow() }, icon('upload'), t('Импорт')),
+      h('button', { class: 'btn ghost danger', onclick: async () => { if (await confirmDialog(t('Стереть все данные на этом устройстве?'), t('Восстановить будет нельзя.'), t('Стереть всё'), true)) { await db.wipe(); await E.seed(); go('#/'); } } }, t('Стереть всё'))),
+    h('p', { class: 'small muted', style: { marginTop: '28px' } }, VERSION));
 }
-
-async function syncSection() {
-  const cfg = await sync.getConfig();
-  const box = h('div', { class: 'card', style: { padding: '18px' } });
-  if (cfg) {
-    const err = h('div', { class: 'small', style: { color: 'var(--bad)' } });
-    sync.onStatus((st) => { err.textContent = st.status === 'error' ? st.message : ''; });
-    box.append(
-      h('div', { class: 'small muted', style: { marginBottom: '8px' } }, t('Репозиторий: {r}', { r: `${cfg.owner}/${cfg.repo}` })),
-      h('div', { class: 'row' }, syncBadge()), err,
-      h('div', { class: 'row', style: { marginTop: '12px' } },
-        h('button', { class: 'btn primary', onclick: async () => {
-          try {
-            const r = await sync.syncNow();
-            toast(r ? t('Готово') + (r.pulled ? t(': получено записей {n}', { n: r.pulled }) : '') + (r.pushed ? t(', изменения отправлены') : '') : t('Синхронизация недоступна'));
-            if (r?.pulled) render();
-          } catch (e) { toast(e.message, 5000); }
-        } }, t('Синхронизировать сейчас')),
-        h('button', { class: 'btn ghost danger', onclick: async () => {
-          if (await confirmDialog(t('Отключить синхронизацию?'), t('Данные на устройстве и в GitHub останутся. Токен будет удалён с этого устройства.'), t('Отключить'))) {
-            await sync.setConfig(null); render();
-          }
-        } }, t('Отключить'))));
-    return box;
-  }
-  const owner = h('input', { type: 'text', placeholder: t('логин на GitHub'), value: 'markstudent001-glitch', autocapitalize: 'off', spellcheck: 'false' });
-  const repo = h('input', { type: 'text', placeholder: 'mam-french-data', value: 'mam-french-data', autocapitalize: 'off', spellcheck: 'false' });
-  const token = h('input', { type: 'password', placeholder: 'github_pat_…', autocomplete: 'off', spellcheck: 'false' });
-  box.append(
-    h('p', { class: 'small muted', style: { marginTop: 0 } },
-      t('Данные хранятся в отдельном приватном репозитории (файл data.json). Токен остаётся только на этом устройстве. Как получить токен — в README репозитория приложения, раздел «Синхронизация».')),
-    h('label', { class: 'field' }, h('span', {}, t('Владелец')), owner),
-    h('label', { class: 'field' }, h('span', {}, t('Репозиторий с данными (приватный)')), repo),
-    h('label', { class: 'field' }, h('span', {}, t('Fine-grained токен')), token),
-    h('button', { class: 'btn primary', onclick: async (e) => {
+function syncBox() {
+  const cfg = db.getMeta('sync');
+  const st = h('span', { class: 'muted small' });
+  sync.onStatus((x) => { st.textContent = { off: t('выключена'), idle: '', syncing: t('синхронизирую…'), ok: t('синхронизировано'), offline: t('нет сети'), error: t('ошибка') + ': ' + x.message }[x.status] || ''; });
+  if (cfg) return h('div', { class: 'row wrap' }, h('button', { class: 'btn', onclick: async () => { const r = await sync.syncNow({ quiet: true }); if (r?.pulled) render(true); } }, t('Синхронизировать')), h('button', { class: 'btn ghost', onclick: async () => { await sync.setConfig(null); render(true); } }, t('Отключить')), st);
+  const owner = h('input', { type: 'text', value: 'markstudent001-glitch', autocapitalize: 'off' }), repo = h('input', { type: 'text', value: 'mam-french-data', autocapitalize: 'off' }), token = h('input', { type: 'password', placeholder: 'github_pat_…', autocomplete: 'off' });
+  return h('div', {}, [['Владелец', owner], ['Репозиторий с данными', repo], ['Токен', token]].map(([l, el]) => h('label', { class: 'field' }, h('span', {}, t(l)), el)),
+    h('button', { class: 'btn', onclick: async (e) => {
       const c = { owner: owner.value.trim(), repo: repo.value.trim(), token: token.value.trim() };
-      if (!c.owner || !c.repo || !c.token) { toast(t('Заполни все три поля')); return; }
+      if (!c.token) return token.focus();
       e.target.disabled = true;
       try {
-        const r = await sync.testConfig(c);
-        if (r === 'warning-public' && !(await confirmDialog(t('Репозиторий публичный'), t('Твои слова и прогресс будут видны всем. Лучше сделать его приватным. Всё равно продолжить?'), t('Продолжить')))) return;
-        await sync.setConfig(c);
-        const res = await sync.syncNow();
-        toast(t('Подключено') + (res?.pulled ? t(': получено записей {n}', { n: res.pulled }) : ''));
-        sync.init();
-        render();
-      } catch (err) { toast(err.message, 5000); } finally { e.target.disabled = false; }
+        await sync.testConfig(c); await sync.setConfig(c); await sync.syncNow();
+        const { data } = await sync.pull(c, sync.MAIN_FILE).catch(() => ({ data: null }));
+        const n = data ? await fromMain(data) : 0;
+        toast(t('Подключено') + (n ? '. ' + t('Добавлено слов: {n}', { n }) : ''));
+        sync.init(); render(true);
+      } catch (err) { toast(err.message, 5000); e.target.disabled = false; }
     } }, t('Подключить')));
-  return box;
 }
-
-// ---------------- Корзина ----------------
-async function viewTrash() {
-  const items = await store.trash();
-  const fmt = (ts) => new Date(ts).toLocaleString(getLang(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const page = h('div', { class: 'page' },
-    h('div', { class: 'head' }, h('div', { style: { flex: 1 } },
-      h('a', { class: 'back', href: '#/settings' }, icon(ICONS.back), t('Настройки')),
-      h('h1', {}, t('Корзина')),
-      h('p', { class: 'muted small', style: { margin: '6px 0 0' } }, t('Удалённые колоды и слова лежат здесь вместе с прогрессом. Восстановить можно в любой момент; удаление из корзины — окончательное.')))));
-  if (!items.length) {
-    page.append(h('div', { class: 'card empty' }, h('div', { class: 'big' }, t('Корзина пуста'))));
-    return page;
+/** Колоды и слова из основной версии: только чтение, прогресс там остаётся своим. */
+async function fromMain(data) {
+  const live = (r) => !r.deleted && !r.trashedAt, groups = new Map((data.groups || []).filter(live).map((g) => [g.id, g.name]));
+  const have = new Set(E.decks().map((d) => d.name.toLowerCase()));
+  const ds = (data.decks || []).filter((d) => live(d) && !db.has('decks', d.id) && !have.has(d.name.toLowerCase()));
+  const ids = new Set(ds.map((d) => d.id)), ws = (data.words || []).filter((w) => live(w) && ids.has(w.deckId));
+  if (ds.length) await db.put('decks', ds.map((d) => ({ id: d.id, name: d.name, level: groups.get(d.groupId) || '', kind: 'words', createdAt: d.createdAt, active: false })));
+  if (ws.length) await db.put('words', ws.map((w) => ({ id: w.id, deckId: w.deckId, createdAt: w.createdAt, fr: w.fr, ru: w.ru, example: w.example || '', notes: w.notes || '' })));
+  return ws.length;
+}
+async function importFlow(deckId = null) {
+  const area = h('textarea', { rows: 5, placeholder: 'le pain\tхлеб' });
+  let file = null;
+  const label = h('span', { class: 'small muted' });
+  const r = await modal(t('Импорт'), h('div', {}, h('p', { class: 'small muted', style: { marginBottom: '10px' } }, t('Файл или текст: Anki, Quizlet, CSV, бэкап приложения')), h('div', { class: 'row', style: { marginBottom: '10px' } }, h('button', { class: 'btn', onclick: async () => { const f = await pickFile('.txt,.tsv,.csv,.json'); if (f) { file = { text: await f.text(), name: f.name }; label.textContent = f.name; } } }, t('Файл')), label), area), [
+    { label: t('Отмена'), kind: 'ghost', value: null }, { label: t('Импорт'), kind: 'primary', onClick: () => { try { return parseImport(file?.text ?? area.value, file?.name || ''); } catch { toast(t('Не удалось прочитать файл')); return false; } } }]);
+  if (!r) return;
+  let n = 0;
+  if (r.kind === 'backup') { if (r.data.variant === 'next') n = (await db.merge(r.data)).words; else n = await fromMain(r.data); } else for (const d of r.decks) {
+    let dk = deckId ? db.get('decks', deckId) : E.decks().find((x) => x.name === d.name);
+    if (!dk) { dk = { id: db.uid(), name: d.name, level: d.group || '', kind: 'words', createdAt: Date.now(), active: false }; await db.put('decks', dk); }
+    const have = new Set(E.words(dk.id).map((w) => w.fr.toLowerCase()));
+    const add = d.words.filter((w) => !have.has(w.fr.toLowerCase())).map((w, i) => ({ id: db.uid(), deckId: dk.id, createdAt: Date.now() + i, ...w }));
+    if (add.length) await db.put('words', add);
+    n += add.length;
   }
-  page.append(h('div', { class: 'card words' }, items.map((it) => h('div', { class: 'trash-row' },
-    h('span', { class: 'trash-kind' }, icon(it.kind === 'deck' ? ICONS.deck : ICONS.word)),
-    h('div', { style: { flex: 1, minWidth: 0 } },
-      h('div', { class: 'ellipsis' }, h('b', {}, it.name), it.sub ? h('span', { class: 'muted' }, ' — ' + it.sub) : null),
-      h('div', { class: 'muted small ellipsis' }, (it.kind === 'deck' ? words(it.count) : t('из «{d}»', { d: it.deck })) + ' · ' + fmt(it.at))),
-    h('button', { class: 'btn restore-btn', title: t('Восстановить'), 'aria-label': t('Восстановить'), onclick: async () => { await store.restore(it.kind, it.id); toast(t('Восстановлено')); render(); } }, icon(ICONS.restore), h('span', { class: 'lbl' }, t('Восстановить'))),
-    h('button', { class: 'btn ghost icon-btn danger', title: t('Удалить навсегда'), 'aria-label': t('Удалить навсегда'), onclick: async () => {
-      if (await confirmDialog(t('Удалить навсегда?'), t('«{n}» будет удалено без возможности восстановления.', { n: it.name }), t('Удалить'), true)) {
-        await store.purge(it.kind, it.id); render();
-      }
-    } }, icon(ICONS.x))))),
-  h('div', { class: 'row', style: { justifyContent: 'flex-end', marginTop: '16px' } },
-    h('button', { class: 'btn danger', onclick: async () => {
-      if (await confirmDialog(t('Очистить корзину?'), t('Всё содержимое корзины ({n}) будет удалено без возможности восстановления.', { n: items.length }), t('Очистить'), true)) {
-        await store.emptyTrash(); toast(t('Корзина очищена')); render();
-      }
-    } }, t('Очистить корзину'))));
-  return page;
+  toast(t('Добавлено слов: {n}', { n }));
+  render(true);
+}
+function trash() {
+  const items = [...db.all('decks').filter((d) => d.trashedAt).map((r) => ['decks', r, r.name, '']), ...db.all('words').filter((w) => w.trashedAt).map((r) => ['words', r, r.fr, r.ru])].sort((a, b) => b[1].trashedAt - a[1].trashedAt);
+  return h('div', {}, h('div', { class: 'head' }, h('div', { class: 'grow' }, backLink('#/settings', t('Настройки')), h('h1', {}, t('Корзина')))),
+    items.length ? h('div', { class: 'list' }, items.map(([store, r, a, b]) => h('div', { class: 'li' }, h('div', { class: 'grow' }, h('div', { lang: store === 'words' ? 'fr' : null }, a), b ? h('div', { class: 'small muted' }, b) : null),
+      h('button', { class: 'ib', 'aria-label': t('Восстановить'), onclick: async () => { const x = { ...r }; delete x.trashedAt; await db.put(store, x); render(true); } }, icon('restore')),
+      h('button', { class: 'ib', 'aria-label': t('Удалить'), onclick: async () => { if (!(await confirmDialog(t('Удалить навсегда?'), t('Восстановить будет нельзя.'), t('Удалить'), true))) return; if (store === 'decks') await db.remove('words', db.all('words').filter((w) => w.deckId === r.id).map((w) => w.id)); await db.remove(store, r.id); render(true); } }, icon('trash'))))) : h('p', { class: 'muted' }, t('Корзина пуста')));
 }
 
-// ---------------- Заглушки разделов ----------------
-function viewSoon(sec) {
-  const info = {
-    expressions: [t('Выражения'), t('Устойчивые обороты по той же системе упражнений.')],
-    verbs: [t('Управление глаголов'), t('Глагол + предлог: penser à, avoir besoin de, manquer à…')],
-    tenses: [t('Времена'), t('Интерактивные схемы образования и употребления времён.')],
-  }[sec];
-  return h('div', { class: 'page' },
-    h('div', { class: 'head' }, h('h1', {}, info[0])),
-    h('div', { class: 'card soon' }, h('div', { class: 'big' }, 'Bientôt'), h('p', { class: 'muted' }, info[1]), h('p', { class: 'muted small' }, t('Раздел в разработке.'))));
-}
-
-// ---------------- запуск ----------------
-db.onChange(() => sync.markDirty());
-sync.onStatus((st) => {
-  // Пришли изменения с другого устройства — перерисовать экран (но не во время тренировки).
-  if (st.status === 'ok' && st.pulled && !document.body.classList.contains('studying') && !document.querySelector('.overlay')) {
-    st.pulled = 0;
-    render();
-  }
-});
-render();
-sync.init();
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  registerSW();
-}
-
-// Плашка «Доступна новая версия»: новая версия скачивается в фоне
-// и включается по нажатию, без переоткрытия приложения.
-let reloading = false;
-function reloadOnce() {
-  if (reloading) return;
-  reloading = true;
-  location.reload();
-}
+// ───────── запуск ─────────
+window.addEventListener('hashchange', () => render());
+(async () => {
+  await db.init();
+  await E.seed();
+  if (canSpeak()) speechSynthesis.getVoices();
+  render();
+  db.onChange(() => { if (db.getMeta('sync')) sync.markDirty(); });
+  sync.onStatus((s) => { if (s.status === 'ok' && s.pulled && !document.body.classList.contains('busy') && !document.querySelector('.overlay')) { s.pulled = 0; render(true); } });
+  sync.init();
+  if ('serviceWorker' in navigator && !globalThis.PREVIEW && location.protocol.startsWith('http')) registerSW();
+})();
 
 async function registerSW() {
   let reg;
   try { reg = await navigator.serviceWorker.register('sw.js'); } catch { return; }
-  const hadController = !!navigator.serviceWorker.controller;
-  const offer = (worker) => {
-    if (!worker || !hadController || document.querySelector('.update-bar')) return;
-    const bar = h('div', { class: 'update-bar card' },
-      h('span', {}, t('Доступна новая версия')),
-      h('button', { class: 'btn primary', onclick: () => {
-        bar.querySelector('button').disabled = true;
-        worker.addEventListener('statechange', () => { if (worker.state === 'activated') reloadOnce(); });
-        worker.postMessage('skipWaiting');
-        setTimeout(reloadOnce, 3000); // страховка, если событие не пришло
-      } }, t('Обновить')),
-      h('button', { class: 'btn ghost icon-btn', title: t('Позже'), 'aria-label': t('Позже'), onclick: () => bar.remove() }, icon(ICONS.close)));
-    document.body.append(bar);
+  const had = !!navigator.serviceWorker.controller;
+  let once = false;
+  const reload = () => { if (!once) { once = true; location.reload(); } };
+  const offer = (w) => {
+    if (!w || !had || document.querySelector('.update')) return;
+    const b = h('div', { class: 'update' }, t('Доступна новая версия'), h('button', { class: 'btn primary', onclick: () => { w.postMessage('skipWaiting'); setTimeout(reload, 3000); } }, t('Обновить')));
+    document.body.append(b);
   };
-  if (reg.waiting) offer(reg.waiting);
-  reg.addEventListener('updatefound', () => {
-    const w = reg.installing;
-    w?.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); });
-  });
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) reloadOnce(); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
-  setInterval(() => reg.update().catch(() => {}), 3600000);
+  if (!reg) return;
+  offer(reg.waiting);
+  reg.addEventListener('updatefound', () => { const w = reg.installing; w?.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); }); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) reload(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
 }

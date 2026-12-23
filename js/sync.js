@@ -8,7 +8,9 @@
 import * as db from './db.js';
 
 const API = 'https://api.github.com';
-const FILE = 'data.json';
+// Своя версия данных: файл основной ветки (data.json) эта ветка только читает.
+const FILE = 'next.json';
+export const MAIN_FILE = 'data.json';
 const listeners = new Set();
 let state = { status: 'off', message: '', lastSync: 0 };
 let running = null;
@@ -75,8 +77,8 @@ async function explain(res) {
 }
 
 /** Скачать удалённый файл. null — файла ещё нет. */
-async function pull(cfg) {
-  const res = await gh(cfg, `contents/${FILE}`);
+export async function pull(cfg, file = FILE) {
+  const res = await gh(cfg, `contents/${file}`);
   if (res.status === 404) {
     // 404 бывает и при отсутствии файла, и при отсутствии доступа к репо — различаем.
     const repo = await gh(cfg, '');
@@ -89,7 +91,7 @@ async function pull(cfg) {
   if (meta.content && meta.encoding === 'base64') text = b64decode(meta.content);
   else {
     // Файлы больше 1 МБ API отдаёт без содержимого — берём «сырой» вариант.
-    const raw = await gh(cfg, `contents/${FILE}`, { accept: 'application/vnd.github.raw+json' });
+    const raw = await gh(cfg, `contents/${file}`, { accept: 'application/vnd.github.raw+json' });
     if (!raw.ok) throw new Error(await explain(raw));
     text = await raw.text();
   }

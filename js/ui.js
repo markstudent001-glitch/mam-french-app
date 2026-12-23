@@ -19,31 +19,26 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-export const icon = (path) => {
+export const icon = (name) => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   s.setAttribute('viewBox', '0 0 24 24');
-  s.innerHTML = path;
+  s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = ICONS[name];
   return s;
 };
-export const ICONS = {
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  back: '<path d="m15 18-6-6 6-6"/>',
-  chev: '<path d="m9 18 6-6-6-6"/>',
+const ICONS = {
+  today: '<path d="M7 5v14l11-7z"/>',
+  map: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10M6 12h10"/>',
+  dict: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/>',
+  chart: '<path d="M5 20V11M12 20V4M19 20v-6"/>',
+  gear: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>', back: '<path d="m15 18-6-6 6-6"/>', chev: '<path d="m9 18 6-6-6-6"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
-  play: '<path d="M7 5v14l11-7z"/>',
-  close: '<path d="M18 6 6 18M6 6l12 12"/>',
-  upload: '<path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
-  download: '<path d="M12 4v12m0 0-4-4m4 4 4-4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
-  check: '<path d="M5 12.5 10 17 19 7"/>',
-  x: '<path d="M18 6 6 18M6 6l12 12"/>',
-  warn: '<path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
-  exam: '<path d="M9 5h6M9 3h6v4H9z"/><path d="M7 5H5.5A1.5 1.5 0 0 0 4 6.5v13A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 18.5 5H17"/><path d="m8.5 13 2.5 2.5 4.5-5"/>',
-  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-  trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/>',
-  deck: '<rect x="4" y="6" width="13" height="14" rx="2"/><path d="M8 3h10a2 2 0 0 1 2 2v12"/>',
-  word: '<path d="M5 18 9.5 6h1L15 18M6.8 14h6.4"/><path d="M17 18h3"/>',
-  restore: '<path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4"/>',
-  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>', check: '<path d="M5 12.5 10 17 19 7"/>',
+  sound: '<path d="M4 10v4h4l5 4V6l-5 4zM17 9a4 4 0 0 1 0 6"/>',
+  upload: '<path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v4h16v-4"/>', download: '<path d="M12 4v12m0 0-4-4m4 4 4-4M4 16v4h16v-4"/>',
+  trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/>', restore: '<path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
 };
 
 let toastTimer;
@@ -166,4 +161,32 @@ export function answerInput({ lang, placeholder, onEnter }) {
   // Поле не должно уезжать под клавиатуру.
   el.addEventListener('focus', () => setTimeout(() => el.scrollIntoView({ block: 'nearest' }), 250));
   return el;
+}
+
+/** *выделение* → <b class="hl">. Французский текст получает lang и свой шрифт. */
+export function rich(s, lang = null) {
+  const parts = s.split('*').map((x, i) => (i % 2 ? h('b', { class: 'hl' }, x) : x));
+  return lang ? h('span', { lang }, parts) : parts;
+}
+/** Русское пояснение, внутри которого есть французские куски. */
+export function mixed(s) {
+  // Латиница внутри русского текста — французская: набираем её французским шрифтом.
+  const out = [];
+  for (const [i, part] of s.split('*').entries()) {
+    const kids = part.split(/([A-Za-zÀ-ÿœŒ][A-Za-zÀ-ÿœŒ'’\- ]*[A-Za-zÀ-ÿœŒ'’]|[A-Za-zÀ-ÿœŒ]|-[a-zà-ÿœ]+(?:-)?)/).map((x, k) => (k % 2 ? h('span', { lang: 'fr' }, x) : x)).filter(Boolean);
+    if (i % 2) out.push(h('b', { class: 'hl' }, kids)); else out.push(...kids);
+  }
+  return out;
+}
+
+/** Озвучка французского голосом устройства. */
+export const canSpeak = () => 'speechSynthesis' in window;
+export function speak(text) {
+  if (!canSpeak()) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'fr-FR'; u.rate = 0.92;
+  const v = speechSynthesis.getVoices().find((x) => x.lang.replace('_', '-').startsWith('fr'));
+  if (v) u.voice = v;
+  speechSynthesis.speak(u);
 }
