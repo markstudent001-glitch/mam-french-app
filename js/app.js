@@ -9,7 +9,7 @@ import { VERBS, verb, conj, subject, derive, participle, lookup, TENSES, PERSONS
 import { parseImport } from './importer.js';
 import { t, getLang, setLang } from './i18n.js';
 
-export const VERSION = 'next 1.0.0';
+export const VERSION = 'next 1.0.1';
 const main = document.getElementById('main'), nav = document.getElementById('nav');
 const mem = {}; // выбранные вкладки и фильтры живут до закрытия
 let job = null; // текущая тренировка
