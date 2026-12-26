@@ -6,10 +6,11 @@ import * as sync from './sync.js';
 import { runner, segs, stepsView, saveExam } from './run.js';
 import { NODES, SECTIONS, GOV, node, children } from '../content/grammar.js';
 import { VERBS, verb, conj, subject, derive, participle, lookup, TENSES, PERSONS } from './conj.js';
+import { skyView } from './sky.js';
 import { parseImport } from './importer.js';
 import { t, getLang, setLang } from './i18n.js';
 
-export const VERSION = 'next 1.0.2';
+export const VERSION = 'next 1.1.0';
 const main = document.getElementById('main'), nav = document.getElementById('nav');
 const mem = {}; // выбранные вкладки и фильтры живут до закрытия
 let job = null; // текущая тренировка
@@ -29,6 +30,7 @@ function render(keep = false) {
     const m = hash.match(re);
     if (!m) continue;
     document.body.classList.toggle('busy', tab === -1);
+    document.body.classList.remove('sky');
     nav.replaceChildren(h('div', { class: 'brand' }, 'Mam French'), ...TABS.map(([href, ic, label], i) => h('a', { href, onclick: () => { job = null; }, class: i === tab ? 'on' : '', 'aria-current': i === tab ? 'page' : null }, icon(ic), t(label))));
     const y = window.scrollY;
     main.replaceChildren(...[fn(m[1])].flat().filter(Boolean));
@@ -112,7 +114,13 @@ async function trainKey(key) {
 }
 
 // ───────── Схема ─────────
+const mapMode = () => { try { return localStorage.getItem('next.map') || 'sky'; } catch { return mem.map || 'sky'; } };
+function setMap(m) { mem.map = m; try { localStorage.setItem('next.map', m); } catch { /* */ } render(); }
 function map() {
+  if (mapMode() === 'sky') {
+    document.body.classList.add('sky');
+    return skyView({ mem, train: trainKey, open: (id) => go('#/rule/' + id), toList: () => setMap('list') });
+  }
   const sec = mem.sec || 'v', rows = [];
   const kids = (id) => NODES.filter((n) => n.sec === sec && (n.up || null) === id);
   const walk = (n, rails, last, depth) => {
@@ -121,7 +129,7 @@ function map() {
     ks.forEach((k, i) => walk(k, depth ? [...rails, last ? '' : 'v'] : [], i === ks.length - 1, depth + 1));
   };
   kids(null).forEach((n) => walk(n, [], true, 0));
-  return h('div', {}, h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, t('Схема')), h('p', { class: 'muted', style: { marginTop: '4px' } }, t('Каждое правило выведено из того, что над ним.')))),
+  return h('div', {}, h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', {}, t('Схема')), h('p', { class: 'muted', style: { marginTop: '4px' } }, t('Каждое правило выведено из того, что над ним.'))), h('button', { class: 'ib', 'aria-label': t('Деревом'), title: t('Деревом'), onclick: () => setMap('sky') }, icon('map'))),
     seg(Object.entries(SECTIONS).map(([k, v]) => [k, t(v)]), sec, (v) => { mem.sec = v; render(); }),
     h('div', { class: 'list map', style: { marginTop: '12px' } }, rows.map(({ n, rails }) => {
       const p = E.nodeProgress(n.id);
@@ -135,7 +143,7 @@ function map() {
 function rule(id) {
   const n = node(id);
   if (!n) return go('#/map');
-  mem.sec = n.sec;
+  mem.sec = n.sec; mem.star = id;
   const st = E.nodeState(id), ups = [n.up, ...(n.also || [])].filter(Boolean), kids = children(id);
   const [sayRu, sayFr] = n.say.split('|');
   const link = (x) => li({ href: '#/rule/' + x }, h('span', { class: 'grow' }, title(node(x))), icon('chev'));
