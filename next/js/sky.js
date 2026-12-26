@@ -2,13 +2,25 @@
 import { h, icon, mixed } from './ui.js';
 import * as E from './engine.js';
 import { NODES, SECTIONS, node, children } from '../content/grammar.js';
-import { SKY } from '../content/sky.js';
+import { SKY, GRID, place } from '../content/sky.js';
 import { t } from './i18n.js';
 
 const SECS = Object.keys(SECTIONS);
 const deps = (n) => [n.up, ...(n.also || [])].filter(Boolean);
 /** Точка на общем полотне, в процентах всей ширины. */
-const at = (id) => { const [x, y] = SKY[id]; return [((SECS.indexOf(node(id).sec) + x / 100) * 100) / SECS.length, y]; };
+const at = (id) => { const [x, y] = place(id, node(id).sec); return [((SECS.indexOf(node(id).sec) + x / 100) * 100) / SECS.length, y]; };
+
+/** Линия блок-схемы: только вверх и вбок. Общая магистраль между рядами, вход в звезду снизу или слева. */
+function route(a, b, side) {
+  const [x1, y1] = at(a), [x2, y2] = at(b), [c1] = SKY[a], [c2] = SKY[b], same = node(a).sec === node(b).sec;
+  const lane = x2 - 3.8 / SECS.length, bus = y1 - (Math.sign(y1 - y2) || 1) * GRID[node(a).sec].step / 2;
+  const comb = NODES.filter((n) => n.up === a && node(a).sec === n.sec && SKY[n.id][0] === c2).length > 1;
+  let pts;
+  if (same && c1 === c2) pts = side ? [[lane, y1], [lane, y2]] : [];
+  else if (side || comb) pts = [[x1, bus], [lane, bus], [lane, y2]];
+  else pts = [[x1, bus], [x2, bus]];
+  return [[x1, y1], ...pts, [x2, y2]].map((p) => p.map((v) => v.toFixed(3)).join(',')).join(' ');
+}
 
 /** lit — выучено, on — в работе, open — можно брать, far — рано. */
 export function starState(id) {
@@ -29,7 +41,10 @@ const svg = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (
 function dust() {
   let s = 7;
   const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647, out = [];
-  for (let i = 0; i < 210; i++) { const a = (0.15 + rnd() * 0.5).toFixed(2), r = rnd() < 0.12 ? 1 : 0.5; out.push(`${(rnd() * 100).toFixed(2)}% ${(rnd() * 100).toFixed(2)}%/${r * 2 + 1}px ${r * 2 + 1}px no-repeat radial-gradient(circle,rgb(205 218 255/${a}) ${r}px,transparent ${r + 0.5}px)`); }
+  const spots = NODES.map((n) => at(n.id));
+  for (let i = 0; i < 260; i++) { const x = rnd() * 100, y = rnd() * 100, a = (0.15 + rnd() * 0.5).toFixed(2), r = rnd() < 0.12 ? 1 : 0.5; 
+    if (spots.some(([sx, sy]) => x > sx - 2 && x < sx + 11.5 && Math.abs(y - sy) < 4.5)) continue; // точка у буквы читается как акцент
+    out.push(`${x.toFixed(2)}% ${y.toFixed(2)}%/${r * 2 + 1}px ${r * 2 + 1}px no-repeat radial-gradient(circle,rgb(205 218 255/${a}) ${r}px,transparent ${r + 0.5}px)`); }
   return out.join(',');
 }
 const DUST = dust();
@@ -47,11 +62,13 @@ export function skyView({ mem, train, open, toList }) {
   // Боковую связь не рисуем, если она и так следует из других: меньше линий, схема та же.
   const shown = (n) => deps(n).filter((d) => d === n.up || !deps(n).some((x) => x !== d && chain(x).from.has(d)));
   const edges = NODES.flatMap((n) => shown(n).map((d) => {
-    const [x1, y1] = at(d), [x2, y2] = at(n.id), side = d !== n.up, a = st.get(d).s, b = st.get(n.id).s;
-    const el = svg('line', { x1, y1, x2, y2, class: (side ? 'side' : 'main') + (node(d).sec !== n.sec ? ' cross' : '') + (a === 'lit' && b === 'lit' ? ' lit' : '') });
-    lines.append(el);
+    const side = d !== n.up, a = st.get(d).s, b = st.get(n.id).s;
+    const el = svg('polyline', { points: route(d, n.id, side), class: (side ? 'side' : 'main') + (a === 'lit' && b === 'lit' ? ' lit' : '') });
     return { a: d, b: n.id, el };
   }));
+
+  // Выученные линии рисуем поверх, чтобы общая магистраль горела целиком.
+  edges.slice().sort((a, b) => a.el.classList.contains('lit') - b.el.classList.contains('lit')).forEach((e) => lines.append(e.el));
 
   const stars = new Map(NODES.map((n) => {
     const [x, y] = at(n.id), { s, p } = st.get(n.id);
@@ -84,7 +101,7 @@ export function skyView({ mem, train, open, toList }) {
     if (!id) return panel.replaceChildren();
     const n = node(id), { s } = st.get(id);
     if (n.sec !== mem.sec) toSec(n.sec);
-    panel.classList.toggle('top', SKY[id][1] > 62);
+    panel.classList.toggle('top', at(id)[1] > 62);
     panel.classList.toggle('left', n.sec === 's');
     const other = (ids) => ids.filter((x) => node(x).sec !== n.sec); // внутри созвездия связи видно и так
     const row = (label, ids) => (ids.length ? h('div', { class: 'perk-row' }, h('span', {}, label), h('div', { class: 'chips' }, ids.map((x) => h('button', { class: 'chip ' + st.get(x).s, onclick: () => pick(x) }, h('span', {}, mixed(node(x).t)))))) : null);

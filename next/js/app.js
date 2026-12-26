@@ -10,7 +10,7 @@ import { skyView } from './sky.js';
 import { parseImport } from './importer.js';
 import { t, getLang, setLang } from './i18n.js';
 
-export const VERSION = 'next 1.1.0';
+export const VERSION = 'next 1.2.0';
 const main = document.getElementById('main'), nav = document.getElementById('nav');
 const mem = {}; // выбранные вкладки и фильтры живут до закрытия
 let job = null; // текущая тренировка

@@ -1,5 +1,5 @@
 // Офлайн-кэш. При изменении файлов поднять VERSION. Имя кэша своё, основную версию не трогает.
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const CACHE = 'mam-next-' + VERSION;
 const SHELL = ['./', 'index.html', 'css/style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/golos-text-latin-wght-normal.woff2', 'fonts/golos-text-cyrillic-wght-normal.woff2', 'fonts/source-serif-4-latin-wght-normal.woff2', 'fonts/source-serif-4-latin-wght-italic.woff2',

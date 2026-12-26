@@ -243,16 +243,18 @@ body.sky #main { max-width: none; padding: 0; }
 .sky-top small { font-size: 13px; font-weight: 400; color: var(--muted); }
 .sky-scroll { flex: 1; min-height: 0; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; } .sky-scroll::-webkit-scrollbar { display: none; }
 .track { position: relative; display: flex; width: 300%; height: 100%; } .zone { flex: 1; scroll-snap-align: start; scroll-snap-stop: always; }
-@media (min-width: 900px) { .track { width: 100%; } }
+@media (min-width: 900px) { .track { width: 100%; } .zone + .zone { border-left: 1px solid rgb(150 170 235 / .13); } }
 .links-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.links-svg line { stroke: #7587be; stroke-width: 1.2; vector-effect: non-scaling-stroke; opacity: .5; transition: opacity .2s, stroke .2s; }
-.links-svg .side { stroke-dasharray: 2 5; opacity: .32; } .links-svg .cross { opacity: 0; }
-.links-svg .lit { stroke: #d5dfff; stroke-width: 1.8; opacity: .85; } .links-svg .cross.lit { opacity: 0; }
-.star { position: absolute; width: 84px; margin-left: -42px; margin-top: -22px; padding: 0; border: 0; background: none; display: flex; flex-direction: column; align-items: center; color: var(--ink); transition: opacity .2s; }
+.links-svg polyline { fill: none; stroke: #465382; stroke-width: 1.4; stroke-linejoin: round; vector-effect: non-scaling-stroke; transition: stroke .2s; }
+.links-svg .lit { stroke: #c3d0ff; stroke-width: 1.8; }
+/* дополнительные связи видны, только когда звезда выбрана */
+.links-svg .side { stroke-dasharray: 2 5; opacity: 0; }
+.star { position: absolute; margin-left: -22px; margin-top: -22px; height: 44px; padding: 0; border: 0; background: none; display: flex; align-items: center; color: var(--ink); transition: opacity .2s; }
 .star i { width: 44px; height: 44px; position: relative; display: block; flex: none; }
 .star i::before { content: ''; position: absolute; inset: 0; margin: auto; width: 12px; height: 12px; border-radius: 50%; background: #5a6897; }
-.star span { margin-top: -10px; padding: 1px 4px; border-radius: 8px; background: rgb(14 20 44 / .62); box-shadow: 0 0 5px 1px rgb(14 20 44 / .62); font-size: 13px; line-height: 1.15; text-align: center; color: var(--muted); }
+.star span { margin-left: -6px; font-size: 13px; line-height: 1.15; text-align: left; color: var(--muted); }
 .star em { display: block; font-style: normal; font-size: 13px; white-space: nowrap; } .star em[lang=fr] { font-size: 14px; }
+@media (max-width: 385px), (min-width: 900px) and (max-width: 1370px) { .star em { font-size: 12.5px; } .star em[lang=fr] { font-size: 13px; } }
 /* выучено: лучистая звезда */
 .star.lit i::before { width: 30px; height: 30px; border-radius: 0; background: radial-gradient(circle, #fff 0 22%, #cfdaff 55%, #a9bcff); clip-path: polygon(50% 0, 57% 43%, 100% 50%, 57% 57%, 50% 100%, 43% 57%, 0 50%, 43% 43%); }
 .star.lit i::after { content: ''; position: absolute; inset: 4px; border-radius: 50%; background: radial-gradient(circle, rgb(190 206 255 / .75), rgb(140 165 255 / .25) 45%, transparent 70%); }
@@ -268,10 +270,10 @@ body.sky #main { max-width: none; padding: 0; }
 .star.fresh i { animation: ignite 1.4s ease-out; } @keyframes ignite { 0% { transform: scale(.2); filter: brightness(3); } 45% { transform: scale(1.7); filter: brightness(2); } }
 /* выбрана звезда: видна вся цепочка */
 .picked .star { opacity: .28; } .picked .star.sel, .picked .star.from { opacity: 1; } .picked .star.to { opacity: .85; }
-.star.sel i { transform: scale(1.25); } .star.sel span { color: #fff; font-weight: 600; }
-.picked .links-svg line { opacity: .12; } .picked .links-svg line.cross { opacity: 0; }
-.picked .links-svg line.from { opacity: 1; stroke: #fff; stroke-width: 2.4; } .picked .links-svg line.to { opacity: .8; stroke: #8fa6ff; stroke-width: 1.8; }
-.picked .links-svg line.side.from { stroke-width: 1.6; opacity: .75; }
+.star.sel i { transform: scale(1.25); } .star.sel span { color: #fff; }
+.picked .links-svg polyline { stroke: #232d52; }
+.picked .links-svg .to { opacity: 1; stroke: #8fa6ff; stroke-width: 2; } .picked .links-svg .from { opacity: 1; stroke: #fff; stroke-width: 2.4; }
+.picked .links-svg .side.from, .picked .links-svg .side.to { stroke-width: 1.5; }
 .perk { position: absolute; z-index: 3; left: 12px; right: 12px; bottom: 12px; max-width: 460px; margin: 0 auto; padding: 14px 16px; border: 1px solid #4a588a; border-radius: 14px; background: rgb(18 25 48 / .96); }
 .perk.top { bottom: auto; top: 68px; }
 @media (min-width: 900px) { .perk { left: auto; right: 24px; bottom: 24px; width: 380px; } .perk.left { right: auto; left: 24px; } } .perk:empty { display: none; }
