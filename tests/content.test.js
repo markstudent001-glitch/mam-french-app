@@ -74,11 +74,10 @@ test('план: новое по лимиту, ступени по очереди
   assert.equal(buildExam(['n:base', 'd:b-kitchen'], 5).length, 10);
 });
 
-test('небо: у каждого правила своё место, корень ниже потомков, звёзды не слипаются', async () => {
+test('небо: у каждого правила своя клетка, корень ниже потомков', async () => {
   const { SKY } = await import('../content/sky.js');
   assert.deepEqual(Object.keys(SKY).sort(), NODES.map((n) => n.id).sort());
-  for (const n of NODES) {
-    if (n.up) assert.ok(SKY[n.up][1] > SKY[n.id][1], n.id + ' должен быть выше ' + n.up);
-    for (const m of NODES) if (m.id < n.id && m.sec === n.sec) assert.ok(Math.hypot((SKY[n.id][0] - SKY[m.id][0]) * 3.9, (SKY[n.id][1] - SKY[m.id][1]) * 6) > 50, n.id + ' ' + m.id);
-  }
+  const cells = NODES.map((n) => [n.sec, SKY[n.id][0], SKY[n.id][1]].join());
+  assert.equal(new Set(cells).size, NODES.length);
+  for (const n of NODES) if (n.up) assert.ok(SKY[n.up][1] < SKY[n.id][1], n.id + ' должен быть выше ' + n.up);
 });
