@@ -12,7 +12,7 @@ export const FR = {
   'Каждое правило выведено из того, что над ним.': 'Chaque règle découle de celle au-dessus.',
   'Как образуется': 'Formation', 'Вывести форму': 'Construire une forme', 'Примеры': 'Exemples', 'Где ошибаются': 'Pièges', 'Опирается на': 'S’appuie sur', 'Открывает': 'Ouvre',
   'Тренировать': 'S’entraîner', 'Уже знаю': 'Je connais déjà', 'Отмечено как известное': 'Marqué comme connu',
-  'Списком': 'En liste', 'Деревом': 'En arbre', 'Из чего': 'Vient de', 'Что дальше': 'Mène à', 'Закрыть': 'Fermer', 'выучено': 'acquis', 'в работе': 'en cours', 'можно учить': 'disponible', 'пока рано': 'trop tôt',
+  'Списком': 'En liste', 'Деревом': 'En arbre', 'Нужно ещё': 'Il faut aussi', 'Пригодится в': 'Sert pour', 'Закрыть': 'Fermer', 'выучено': 'acquis', 'в работе': 'en cours', 'можно учить': 'disponible', 'пока рано': 'trop tôt',
   'Колоды': 'Paquets', 'Глаголы': 'Verbes', 'Управление': 'Prépositions', 'Слово, перевод или форма глагола': 'Mot, traduction ou forme verbale', 'Ничего не найдено': 'Aucun résultat',
   'Все': 'Tous', 'Колода': 'Paquet', 'Новая колода': 'Nouveau paquet', 'Название': 'Nom', 'Группа (A1, A2, работа…)': 'Groupe (A1, A2, travail…)',
   'Учить каждый день': 'Apprendre chaque jour', 'Перевод': 'Traduction', 'Контекст': 'Contexte', 'Образы': 'Images', 'На слух': 'À l’oreille', 'Слово': 'Mot', 'Найти в колоде': 'Chercher',
