@@ -10,7 +10,7 @@ import { skyView } from './sky.js';
 import { parseImport } from './importer.js';
 import { t, getLang, setLang } from './i18n.js';
 
-export const VERSION = 'next 1.2.0';
+export const VERSION = 'next 1.2.1';
 const main = document.getElementById('main'), nav = document.getElementById('nav');
 const mem = {}; // выбранные вкладки и фильтры живут до закрытия
 let job = null; // текущая тренировка
@@ -30,7 +30,7 @@ function render(keep = false) {
     const m = hash.match(re);
     if (!m) continue;
     document.body.classList.toggle('busy', tab === -1);
-    document.body.classList.remove('sky');
+    document.body.classList.remove('sky'); barColor();
     nav.replaceChildren(h('div', { class: 'brand' }, 'Mam French'), ...TABS.map(([href, ic, label], i) => h('a', { href, onclick: () => { job = null; }, class: i === tab ? 'on' : '', 'aria-current': i === tab ? 'page' : null }, icon(ic), t(label))));
     const y = window.scrollY;
     main.replaceChildren(...[fn(m[1])].flat().filter(Boolean));
@@ -114,11 +114,13 @@ async function trainKey(key) {
 }
 
 // ───────── Схема ─────────
+/** Цвет полосы состояния телефона под цвет экрана. */
+function barColor(c) { document.querySelectorAll('meta[name=theme-color]').forEach((m) => { m.dataset.own ||= m.content; m.content = c || m.dataset.own; }); }
 const mapMode = () => { try { return localStorage.getItem('next.map') || 'sky'; } catch { return mem.map || 'sky'; } };
 function setMap(m) { mem.map = m; try { localStorage.setItem('next.map', m); } catch { /* */ } render(); }
 function map() {
   if (mapMode() === 'sky') {
-    document.body.classList.add('sky');
+    document.body.classList.add('sky'); barColor('#0b1022');
     return skyView({ mem, train: trainKey, open: (id) => go('#/rule/' + id), toList: () => setMap('list') });
   }
   const sec = mem.sec || 'v', rows = [];

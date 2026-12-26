@@ -1,7 +1,7 @@
 // Дерево прокачки: три созвездия на одном небе. Снизу вверх: что из чего следует.
 import { h, icon, mixed } from './ui.js';
 import * as E from './engine.js';
-import { NODES, SECTIONS, node, children } from '../content/grammar.js';
+import { NODES, SECTIONS, node } from '../content/grammar.js';
 import { SKY, GRID, place } from '../content/sky.js';
 import { t } from './i18n.js';
 
@@ -10,16 +10,20 @@ const deps = (n) => [n.up, ...(n.also || [])].filter(Boolean);
 /** Точка на общем полотне, в процентах всей ширины. */
 const at = (id) => { const [x, y] = place(id, node(id).sec); return [((SECS.indexOf(node(id).sec) + x / 100) * 100) / SECS.length, y]; };
 
-/** Линия блок-схемы: только вверх и вбок. Общая магистраль между рядами, вход в звезду снизу или слева. */
-function route(a, b, side) {
-  const [x1, y1] = at(a), [x2, y2] = at(b), [c1] = SKY[a], [c2] = SKY[b], same = node(a).sec === node(b).sec;
-  const lane = x2 - 3.8 / SECS.length, bus = y1 - (Math.sign(y1 - y2) || 1) * GRID[node(a).sec].step / 2;
-  const comb = NODES.filter((n) => n.up === a && node(a).sec === n.sec && SKY[n.id][0] === c2).length > 1;
-  let pts;
-  if (same && c1 === c2) pts = side ? [[lane, y1], [lane, y2]] : [];
-  else if (side || comb) pts = [[x1, bus], [lane, bus], [lane, y2]];
-  else pts = [[x1, bus], [x2, bus]];
-  return [[x1, y1], ...pts, [x2, y2]].map((p) => p.map((v) => v.toFixed(3)).join(',')).join(' ');
+const R = 12; // радиус скругления, px
+/** Связь блок-схемы в пикселях: вверх, вбок по общей линии между рядами, снова вверх. Углы скруглены. */
+function route(a, b, w, h) {
+  const px = ([x, y]) => [(x * w) / 100, (y * h) / 100], [x1, y1] = px(at(a)), [x2, y2] = px(at(b)), sec = node(a).sec;
+  const lane = x2 - (w * 0.038) / SECS.length, bus = y1 - (h * GRID[sec].step) / 200;
+  const comb = NODES.filter((n) => n.up === a && SKY[n.id][0] === SKY[b][0]).length > 1;
+  const p = [[x1, y1], ...(SKY[a][0] === SKY[b][0] ? [] : comb ? [[x1, bus], [lane, bus], [lane, y2]] : [[x1, bus], [x2, bus]]), [x2, y2]];
+  let d = `M${p[0]}`;
+  for (let i = 1; i < p.length - 1; i++) {
+    const [q, m, n] = [p[i - 1], p[i], p[i + 1]], len = (u, v) => Math.hypot(u[0] - v[0], u[1] - v[1]);
+    const k = Math.min(R, len(q, m) / 2, i === p.length - 2 ? len(m, n) : len(m, n) / 2), to = (u) => [m[0] + ((u[0] - m[0]) * k) / len(u, m), m[1] + ((u[1] - m[1]) * k) / len(u, m)].map((v) => +v.toFixed(1));
+    d += `L${to(q)}Q${m} ${to(n)}`;
+  }
+  return d + `L${p.at(-1)}`;
 }
 
 /** lit — выучено, on — в работе, open — можно брать, far — рано. */
@@ -31,8 +35,10 @@ export function starState(id) {
 }
 const stateName = (s) => ({ lit: t('выучено'), on: t('в работе'), open: t('можно учить'), far: t('пока рано') }[s]);
 const walk = (id, next, acc = new Set()) => { for (const x of next(id)) if (!acc.has(x)) { acc.add(x); walk(x, next, acc); } return acc; };
-/** Всё, из чего правило выведено, и всё, что из него следует. */
-export const chain = (id) => ({ from: walk(id, (x) => deps(node(x))), to: walk(id, (x) => children(x).map((k) => k.id)) });
+/** Цепочка по линиям дерева: от корня до правила и всё, что растёт из него. */
+export const chain = (id) => ({ from: walk(id, (x) => [node(x).up].filter(Boolean)), to: walk(id, (x) => NODES.filter((n) => n.up === x).map((n) => n.id)) });
+/** Связи вне линий: они не рисуются, а перечислены в карточке. Без тех, что и так следуют из других. */
+const extra = (n) => (n.also || []).filter((d) => ![n.up, ...n.also].some((x) => x !== d && walk(x, (y) => deps(node(y))).has(d)));
 
 const NS = 'http://www.w3.org/2000/svg';
 const svg = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
@@ -58,17 +64,21 @@ export function skyView({ mem, train, open, toList }) {
   const fresh = new Set(before ? lit.filter((id) => !before.includes(id)) : []);
   const nextId = E.nextNode()?.id;
 
-  const lines = svg('svg', { class: 'links-svg', viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
-  // Боковую связь не рисуем, если она и так следует из других: меньше линий, схема та же.
-  const shown = (n) => deps(n).filter((d) => d === n.up || !deps(n).some((x) => x !== d && chain(x).from.has(d)));
-  const edges = NODES.flatMap((n) => shown(n).map((d) => {
-    const side = d !== n.up, a = st.get(d).s, b = st.get(n.id).s;
-    const el = svg('polyline', { points: route(d, n.id, side), class: (side ? 'side' : 'main') + (a === 'lit' && b === 'lit' ? ' lit' : '') });
-    return { a: d, b: n.id, el };
-  }));
-
-  // Выученные линии рисуем поверх, чтобы общая магистраль горела целиком.
-  edges.slice().sort((a, b) => a.el.classList.contains('lit') - b.el.classList.contains('lit')).forEach((e) => lines.append(e.el));
+  const lines = svg('svg', { class: 'links-svg', 'aria-hidden': 'true' });
+  const holes = svg('mask', { id: 'sky-holes', x: 0, y: 0, maskUnits: 'userSpaceOnUse' }), wires = svg('g', { mask: 'url(#sky-holes)' });
+  lines.append(holes, wires);
+  const edges = NODES.filter((n) => n.up).map((n) => ({ a: n.up, b: n.id, el: svg('path', { class: st.get(n.up).s === 'lit' && st.get(n.id).s === 'lit' ? 'lit' : '' }) }));
+  // Яркие линии лежат сверху, чтобы общая линия светилась целиком.
+  const rank = ({ el }) => (el.classList.contains('from') ? 3 : el.classList.contains('to') ? 2 : el.classList.contains('lit') ? 1 : 0);
+  const stack = () => wires.append(...edges.slice().sort((x, y) => rank(x) - rank(y)).map((x) => x.el));
+  function draw() {
+    const w = track.clientWidth, h = track.clientHeight;
+    if (!w || !h) return;
+    for (const el of [holes, lines]) { el.setAttribute('width', w); el.setAttribute('height', h); }
+    // Внутри звезды линии нет.
+    holes.replaceChildren(svg('rect', { width: w, height: h, fill: '#fff' }), ...NODES.map((n) => { const [x, y] = at(n.id); return svg('circle', { cx: (x * w) / 100, cy: (y * h) / 100, r: { lit: 5, on: 12, open: 9, far: 6 }[st.get(n.id).s], fill: '#000' }); }));
+    edges.forEach(({ a, b, el }) => el.setAttribute('d', route(a, b, w, h)));
+  }
 
   const stars = new Map(NODES.map((n) => {
     const [x, y] = at(n.id), { s, p } = st.get(n.id);
@@ -98,17 +108,17 @@ export function skyView({ mem, train, open, toList }) {
     const c = id ? chain(id) : null, inFrom = (x) => c && (x === id || c.from.has(x)), inTo = (x) => c && (x === id || c.to.has(x));
     stars.forEach((el, k) => { el.classList.toggle('sel', k === id); el.classList.toggle('from', !!c && c.from.has(k)); el.classList.toggle('to', !!c && c.to.has(k)); });
     edges.forEach(({ a, b, el }) => { el.classList.toggle('from', !!(inFrom(a) && inFrom(b))); el.classList.toggle('to', !!(inTo(a) && inTo(b))); });
+    stack();
     if (!id) return panel.replaceChildren();
     const n = node(id), { s } = st.get(id);
     if (n.sec !== mem.sec) toSec(n.sec);
     panel.classList.toggle('top', at(id)[1] > 62);
     panel.classList.toggle('left', n.sec === 's');
-    const other = (ids) => ids.filter((x) => node(x).sec !== n.sec); // внутри созвездия связи видно и так
     const row = (label, ids) => (ids.length ? h('div', { class: 'perk-row' }, h('span', {}, label), h('div', { class: 'chips' }, ids.map((x) => h('button', { class: 'chip ' + st.get(x).s, onclick: () => pick(x) }, h('span', {}, mixed(node(x).t)))))) : null);
     panel.replaceChildren(...[
       h('div', { class: 'row' }, h('h2', { class: 'grow' }, mixed(n.t)), h('span', { class: 'lv' }, n.lv, ', ', stateName(s)), h('button', { class: 'ib', 'aria-label': t('Закрыть'), onclick: () => pick(null) }, icon('close'))),
       h('p', { class: 'muted small' }, mixed(n.from)),
-      row(t('Из чего'), other(deps(n))), row(t('Что дальше'), other(children(id).map((k) => k.id))),
+      row(t('Нужно ещё'), extra(n)), row(t('Пригодится в'), NODES.filter((k) => extra(k).includes(id)).map((k) => k.id)),
       h('div', { class: 'row perk-go' }, h('button', { class: 'btn' + (s === 'open' ? ' primary' : ''), onclick: () => open(id) }, t('Правило')), h('button', { class: 'btn' + (s === 'open' ? '' : ' primary'), onclick: () => train('n:' + id) }, t('Тренировать'))),
     ].filter(Boolean));
   }
@@ -119,6 +129,8 @@ export function skyView({ mem, train, open, toList }) {
   root.addEventListener('keydown', (e) => { if (e.key === 'Escape') pick(null); });
   mem.sec ||= nextId ? node(nextId).sec : 'v';
   drawTabs();
-  requestAnimationFrame(() => { toSec(mem.sec, false); if (mem.star) pick(mem.star); });
+  stack();
+  new ResizeObserver(draw).observe(track);
+  requestAnimationFrame(() => { draw(); toSec(mem.sec, false); if (mem.star) pick(mem.star); });
   return root;
 }
